@@ -625,10 +625,10 @@ jobs:
                    package/base-files/files/usr/share/rpcd/acl.d \
                    package/base-files/files/www/luci-static/resources/view/nettraffic
 
-          # 1. /etc/config/nettraffic (Port fisik 'wan' kini berfungsi sebagai port LAN di br-lan)
+          # 1. /etc/config/nettraffic (Interval 1 detik real-time; port fisik 'wan' sebagai LAN di br-lan)
           cat <<'NT_CFG_EOF' > package/base-files/files/etc/config/nettraffic
           config settings 'settings'
-          	option interval '2'
+          	option interval '1'
           	option save_interval '60'
           	option history '60'
           	option ports 'wan'
@@ -694,7 +694,7 @@ jobs:
           					cat "$STATUS_FILE"
           				else
           					cat <<'EOF'
-          {"ok":false,"error":"Monitor belum berjalan","wan_detected":false,"interfaces":[],"ifaces":[],"usb_found":false,"uplinks":[],"isp":null,"rx_rate":0,"tx_rate":0,"rx_total":0,"tx_total":0,"day_rx":0,"day_tx":0,"month_rx":0,"month_tx":0,"ports":[],"system":null,"history":[],"interval":2,"save_interval":60}
+          {"ok":false,"error":"Monitor belum berjalan","wan_detected":false,"interfaces":[],"ifaces":[],"usb_found":false,"uplinks":[],"isp":null,"rx_rate":0,"tx_rate":0,"rx_total":0,"tx_total":0,"day_rx":0,"day_tx":0,"month_rx":0,"month_tx":0,"ports":[],"system":null,"history":[],"interval":1,"save_interval":60}
           EOF
           				fi
           				;;
@@ -726,10 +726,10 @@ jobs:
           esac
           NT_RPCD_EOF
 
-          # 5. /usr/libexec/nettrafficd (Dilengkapi ISP Detector HTTPS, Public IP, Ping/Jitter/Loss Probe & Per-WAN Latency)
+          # 5. /usr/libexec/nettrafficd (Real-Time 1s, Parallel Ping/DNS Probe, Accurate SmartDNS Check & MWAN3 Status)
           cat <<'NETTRAFFICD_EOF' > package/base-files/files/usr/libexec/nettrafficd
           #!/bin/sh
-          # nettrafficd - Persistent Multi-WAN, ISP & Latency Traffic Monitor for LuCI.
+          # nettrafficd - Persistent Real-Time Multi-WAN, ISP & Latency Traffic Monitor for LuCI.
 
           PATH="${NETTRAFFIC_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
           export PATH
@@ -753,16 +753,18 @@ jobs:
           RATES_FILE="$RUN_DIR/rates"
           WANINFO_FILE="$RUN_DIR/waninfo"
           WANPING_FILE="$RUN_DIR/wanping"
+          MWAN_ONLINE_FILE="$RUN_DIR/mwan_online"
           SYSINFO_FILE="$RUN_DIR/system.json"
           ISPINFO_FILE="$RUN_DIR/isp.json"
           ISPCACHE_FILE="$RUN_DIR/isp.cache"
           PROBE_LOCK="$RUN_DIR/probe.lock"
 
-          INTERVAL=2
+          INTERVAL=1
           SAVE_INTERVAL=60
           HISTORY_LEN=60
-          SYSINFO_INTERVAL=10
-          PROBE_INTERVAL=15
+          SYSINFO_INTERVAL=3
+          PROBE_INTERVAL=5
+          DETECT_INTERVAL=5
           CONF_IFACES=""
           CONF_PORTS=""
           MON_DEVS=""
@@ -799,6 +801,16 @@ jobs:
           	[ "$_uc" = "1" ] || [ "$_uo" = "up" ] && return 0
           	if command -v ip >/dev/null 2>&1; then
           		case "$(ip -4 addr show dev "$_ud" 2>/dev/null)" in
+          			*"inet "*) return 0 ;;
+          		esac
+          	fi
+          	return 1
+          }
+
+          has_dev_ipv4() {
+          	_hd="$1"
+          	if command -v ip >/dev/null 2>&1; then
+          		case "$(ip -4 addr show dev "$_hd" 2>/dev/null)" in
           			*"inet "*) return 0 ;;
           		esac
           	fi
@@ -1247,26 +1259,105 @@ jobs:
           		' > "$_tmp"
           	fi
           	mv -f "$_tmp" "$WANINFO_FILE"
+
+          	_mtmp="$MWAN_ONLINE_FILE.$$.tmp"
+          	: > "$_mtmp"
+          	if command -v ubus >/dev/null 2>&1; then
+          		_mjson="$(ubus call mwan3 status 2>/dev/null || true)"
+          		if [ -n "$_mjson" ]; then
+          			for _if in wan wan1 wan2 wan3 wan4 wanusb wwan wwan2; do
+          				_st=""
+          				if command -v jsonfilter >/dev/null 2>&1; then
+          					_st="$(printf '%s' "$_mjson" | jsonfilter -e "@.interfaces.${_if}.status" 2>/dev/null || true)"
+          				fi
+          				if [ "$_st" = "online" ]; then
+          					_mdev="$(uci -q get "network.$_if.device" 2>/dev/null)"
+          					[ -n "$_mdev" ] || _mdev="$(uci -q get "network.$_if.ifname" 2>/dev/null)"
+          					[ -n "$_mdev" ] && printf '%s\n' "$_mdev" >> "$_mtmp"
+          				fi
+          			done
+          		fi
+          	fi
+          	mv -f "$_mtmp" "$MWAN_ONLINE_FILE"
+          }
+
+          is_mwan_online() {
+          	[ -s "$MWAN_ONLINE_FILE" ] || return 1
+          	grep -qx "$1" "$MWAN_ONLINE_FILE" 2>/dev/null
+          }
+
+          check_dns_health() {
+          	# Uji resolver lokal (dnsmasq 127.0.0.1 & SmartDNS 127.0.0.1#6053) dengan -type=a + retry agar bebas false alarm
+          	if timeout 3 nslookup -type=a cloudflare.com 127.0.0.1 >/dev/null 2>&1; then
+          		return 0
+          	fi
+          	if timeout 3 nslookup -type=a google.com 127.0.0.1 >/dev/null 2>&1; then
+          		return 0
+          	fi
+          	if timeout 3 nslookup -type=a -port=6053 cloudflare.com 127.0.0.1 >/dev/null 2>&1; then
+          		return 0
+          	fi
+          	if timeout 3 nslookup -type=a cloudflare.com 127.0.0.1#6053 >/dev/null 2>&1; then
+          		return 0
+          	fi
+          	return 1
           }
 
           run_isp_ping_probe() {
           	_force="$1"
           	_devs="$2"
+
+          	if [ -d "$PROBE_LOCK" ]; then
+          		_lpid=""
+          		read -r _lpid < "$PROBE_LOCK/pid" 2>/dev/null || true
+          		if [ -z "$_lpid" ] || ! kill -0 "$_lpid" 2>/dev/null; then
+          			rm -rf "$PROBE_LOCK" 2>/dev/null || true
+          		fi
+          	fi
           	mkdir "$PROBE_LOCK" 2>/dev/null || return 0
-          	trap 'rmdir "$PROBE_LOCK" 2>/dev/null || true' EXIT
+          	echo $$ > "$PROBE_LOCK/pid" 2>/dev/null || true
+          	trap 'rm -rf "$PROBE_LOCK" 2>/dev/null || true' EXIT
 
           	_now="$(date +%s)"
+          	_pdir="$RUN_DIR/probe.$$"
+          	mkdir -p "$_pdir"
 
-          	# 1. Ukur Ping IX/Cloudflare (1.1.1.1), Jitter & Packet Loss (BusyBox ping compatible)
+          	# Jalankan Ping IX (1.1.1.1), Ping Google (8.8.8.8), Ping per-WAN & Cek DNS secara PARALEL (~1.5 detik)
+          	(
+          		ping -c 3 -W 1 1.1.1.1 2>/dev/null > "$_pdir/cf.out" || true
+          	) &
+
+          	(
+          		ping -c 2 -W 1 8.8.8.8 2>/dev/null > "$_pdir/gg.out" || true
+          	) &
+
+          	(
+          		if check_dns_health; then
+          			echo "true" > "$_pdir/dns.out"
+          		else
+          			echo "false" > "$_pdir/dns.out"
+          		fi
+          	) &
+
+          	for _d in $_devs; do
+          		if is_dev_up "$_d" && has_dev_ipv4 "$_d"; then
+          			(
+          				ping -I "$_d" -c 2 -W 1 1.1.1.1 2>/dev/null > "$_pdir/wan_${_d}.out" || true
+          			) &
+          		fi
+          	done
+
+          	wait
+
+          	# 1. Parse Ping IX/Cloudflare (1.1.1.1), Jitter & Packet Loss
           	_ping_cf="null"
           	_jitter="null"
           	_loss="100"
           	_online="false"
-          	_pout="$(ping -c 3 -W 1 1.1.1.1 2>/dev/null || true)"
-          	if [ -n "$_pout" ]; then
-          		_pl="$(printf '%s\n' "$_pout" | awk -F',' '/packet loss/ { gsub(/[^0-9]/, "", $3); print $3; exit }')"
+          	if [ -s "$_pdir/cf.out" ]; then
+          		_pl="$(awk -F',' '/packet loss/ { gsub(/[^0-9]/, "", $3); print $3; exit }' "$_pdir/cf.out")"
           		is_uint "$_pl" && _loss="$_pl"
-          		_rtt="$(printf '%s\n' "$_pout" | awk -F'=' '/round-trip|rtt/ {
+          		_rtt="$(awk -F'=' '/round-trip|rtt/ {
           			gsub(/^[ \t]+| ms.*$/, "", $2)
           			split($2, a, "/")
           			if (a[1] != "" && a[2] != "" && a[3] != "") {
@@ -1275,7 +1366,7 @@ jobs:
           				printf "%.1f|%.1f", a[2], j
           			}
           			exit
-          		}')"
+          		}' "$_pdir/cf.out")"
           		if [ -n "$_rtt" ]; then
           			_ping_cf="${_rtt%%|*}"
           			_jitter="${_rtt#*|}"
@@ -1284,33 +1375,32 @@ jobs:
           		fi
           	fi
 
-          	# 2. Ukur Ping Sekunder Google (8.8.8.8)
+          	# 2. Parse Ping Sekunder Google (8.8.8.8)
           	_ping_gg="null"
-          	_pout2="$(ping -c 2 -W 1 8.8.8.8 2>/dev/null || true)"
-          	if [ -n "$_pout2" ]; then
-          		_rtt2="$(printf '%s\n' "$_pout2" | awk -F'=' '/round-trip|rtt/ {
+          	if [ -s "$_pdir/gg.out" ]; then
+          		_rtt2="$(awk -F'=' '/round-trip|rtt/ {
           			gsub(/^[ \t]+| ms.*$/, "", $2)
           			split($2, a, "/")
           			if (a[2] != "") printf "%.1f", a[2]
           			exit
-          		}')"
+          		}' "$_pdir/gg.out")"
           		if is_num "$_rtt2"; then
           			_ping_gg="$_rtt2"
           			_online="true"
           		fi
           	fi
 
-          	# 3. Ukur Ping per Interface Uplink Aktif (Mendukung Ethernet, USB Tethering, WWAN & PPPoE)
+          	# 3. Parse Ping per Interface Uplink Aktif
           	_wptmp="$WANPING_FILE.$$.tmp"
           	: > "$_wptmp"
           	for _d in $_devs; do
-          		if is_dev_up "$_d"; then
-          			_wp="$(ping -I "$_d" -c 2 -W 1 1.1.1.1 2>/dev/null | awk -F'=' '/round-trip|rtt/ {
+          		if [ -s "$_pdir/wan_${_d}.out" ]; then
+          			_wp="$(awk -F'=' '/round-trip|rtt/ {
           				gsub(/^[ \t]+| ms.*$/, "", $2)
           				split($2, a, "/")
           				if (a[2] != "") printf "%.1f", a[2]
           				exit
-          			}')"
+          			}' "$_pdir/wan_${_d}.out")"
           			if is_num "$_wp"; then
           				printf '%s|%s\n' "$_d" "$_wp" >> "$_wptmp"
           			fi
@@ -1318,11 +1408,17 @@ jobs:
           	done
           	mv -f "$_wptmp" "$WANPING_FILE"
 
-          	# 4. Cek Status DNS Resolver (SmartDNS / Dnsmasq - BusyBox timeout compatible)
+          	# 4. Ambil hasil Status DNS Resolver & SmartDNS Daemon
           	_dns_ok="false"
-          	if timeout 2 nslookup cloudflare.com 127.0.0.1 >/dev/null 2>&1; then
-          		_dns_ok="true"
+          	[ -s "$_pdir/dns.out" ] && read -r _dns_ok < "$_pdir/dns.out" 2>/dev/null || true
+          	[ "$_dns_ok" = "true" ] || _dns_ok="false"
+
+          	_smartdns_up="false"
+          	if pidof smartdns >/dev/null 2>&1 || pgrep -x smartdns >/dev/null 2>&1; then
+          		_smartdns_up="true"
           	fi
+
+          	rm -rf "$_pdir" 2>/dev/null || true
 
           	# 5. Deteksi ISP, ASN, IP Publik & Lokasi (Prioritas HTTPS, Cache 120 detik)
           	_pub_ip=""
@@ -1405,8 +1501,8 @@ jobs:
           	fi
 
           	_itmp="$ISPINFO_FILE.$$.tmp"
-          	printf '{"online":%s,"dns_ok":%s,"public_ip":"%s","isp":"%s","asn":"%s","city":"%s","country":"%s","ping_cf":%s,"ping_gg":%s,"jitter":%s,"loss":%s,"checked_at":%s}\n' \
-          		"$_online" "$_dns_ok" \
+          	printf '{"online":%s,"dns_ok":%s,"smartdns":%s,"public_ip":"%s","isp":"%s","asn":"%s","city":"%s","country":"%s","ping_cf":%s,"ping_gg":%s,"jitter":%s,"loss":%s,"checked_at":%s}\n' \
+          		"$_online" "$_dns_ok" "$_smartdns_up" \
           		"$(clean_str "$_pub_ip")" \
           		"$(clean_str "$_isp")" \
           		"$(clean_str "$_asn")" \
@@ -1550,6 +1646,9 @@ jobs:
           		done < "$WANINFO_FILE"
           	fi
 
+          	_has_mwan=0
+          	[ -s "$MWAN_ONLINE_FILE" ] && _has_mwan=1
+
           	_uplinks=""
           	for _d in $WAN_DEVS; do
           		_speed=""; _duplex=""
@@ -1585,8 +1684,12 @@ jobs:
           		is_uint "$_metric" || _metric=0
 
           		_active=false
-          		if [ "$_metric" -gt 0 ] && [ "$_metric" -lt 9999 ] && \
-          		   [ "$_metric" -eq "$_min_metric" ]; then
+          		if [ "$_has_mwan" -eq 1 ]; then
+          			if [ "$_up_json" = "true" ] && is_mwan_online "$_d"; then
+          				_active=true
+          			fi
+          		elif [ "$_metric" -gt 0 ] && [ "$_metric" -lt 9999 ] && \
+          		     [ "$_metric" -eq "$_min_metric" ]; then
           			_active=true
           		fi
 
@@ -1762,7 +1865,7 @@ jobs:
           load_config
 
           mkdir -p "$STATE_DIR" "$RUN_DIR" || exit 1
-          rmdir "$PROBE_LOCK" 2>/dev/null || true
+          rm -rf "$PROBE_LOCK" 2>/dev/null || true
           echo $$ > "$PIDFILE"
           : > "$DEVFILE"
           : > "$HISTFILE"
@@ -1815,7 +1918,7 @@ jobs:
           	_uptime_int="${_uptime%%.*}"
           	is_uint "$_uptime_int" || _uptime_int=0
 
-          	if [ -z "$WAN_DEVS" ] || [ $((_uptime_int - LAST_DETECT)) -ge 15 ]; then
+          	if [ -z "$WAN_DEVS" ] || [ $((_uptime_int - LAST_DETECT)) -ge "$DETECT_INTERVAL" ]; then
           		detect_wan
           		detect_monitors
           		collect_wan_info
@@ -2698,14 +2801,14 @@ jobs:
           					el('div', { 'class': 'nt-chart-empty', 'data-k': 'chartEmpty' }, 'Menunggu data…')
           				]),
           				el('div', { 'class': 'nt-chart-foot' }, [
-          					el('span', {}, '2 menit terakhir • tersimpan permanen'),
+          					el('span', {}, '1 menit terakhir (real-time 1 detik) • tersimpan permanen'),
           					el('span', { 'data-k': 'updated' }, '—')
           				])
           			]),
           			el('div', { 'class': 'nt-section' }, [
           				el('div', { 'class': 'nt-section-head' }, [
           					el('h3', {}, 'Kondisi Router'),
-          					el('span', { 'class': 'nt-section-note' }, 'diperbarui tiap 10 detik')
+          					el('span', { 'class': 'nt-section-note' }, 'diperbarui tiap 3 detik')
           				]),
           				el('div', { 'class': 'nt-sys', 'data-k': 'sys' })
           			]),
@@ -2784,7 +2887,7 @@ jobs:
           		}
 
           		this._pollFn = L.bind(this.refresh, this);
-          		poll.add(this._pollFn, 2);
+          		poll.add(this._pollFn, 1);
 
           		this._mountTimer = window.setTimeout(function() {
           			self.redrawAll();
@@ -2851,8 +2954,19 @@ jobs:
           		}
 
           		var dnsOk = isp.dns_ok === true;
-          		this.nodes.dnsBadge.textContent = dnsOk ? 'SmartDNS: AKTIF' : 'DNS: TERGANGGU';
-          		this.nodes.dnsBadge.className = 'nt-dns-pill ' + (dnsOk ? 'ok' : 'bad');
+          		var smartDns = isp.smartdns !== false;
+          		if (!online) {
+          			this.nodes.dnsBadge.textContent = 'DNS: OFFLINE';
+          			this.nodes.dnsBadge.className = 'nt-dns-pill';
+          		}
+          		else if (dnsOk) {
+          			this.nodes.dnsBadge.textContent = smartDns ? 'SmartDNS: AKTIF' : 'DNS: AKTIF';
+          			this.nodes.dnsBadge.className = 'nt-dns-pill ok';
+          		}
+          		else {
+          			this.nodes.dnsBadge.textContent = 'DNS: TERGANGGU';
+          			this.nodes.dnsBadge.className = 'nt-dns-pill bad';
+          		}
           		this.nodes.ispChecked.textContent = num(isp.checked_at) ? 'Cek ' + fmtTime(isp.checked_at) : '—';
 
           		this.nodes.ispIp.textContent = maskIp(isp.public_ip, this.maskIp);
@@ -3123,7 +3237,7 @@ jobs:
 
           		return callProbe().then(function() {
           			return new Promise(function(resolve) {
-          				window.setTimeout(resolve, 3500);
+          				window.setTimeout(resolve, 2200);
           			}).then(function() {
           				return self.refresh();
           			});
@@ -3418,6 +3532,7 @@ jobs:
           CONFIG_PACKAGE_tc-tiny=y
           CONFIG_PACKAGE_kmod-sched=y
           CONFIG_PACKAGE_kmod-sched-prio=y
+          CONFIG_PACKAGE_kmod-sched-cls-u32=y
           CONFIG_PACKAGE_ethtool=y
           CONFIG_PACKAGE_conntrack=y
 
