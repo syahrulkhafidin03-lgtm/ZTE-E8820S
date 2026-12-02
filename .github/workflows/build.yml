@@ -341,7 +341,6 @@ jobs:
           	option interval '5'
           	option down '3'
           	option up '3'
-          	option check_operstate '1'
 
           config member '${iface}_m1_w1'
           	option interface '$iface'
@@ -531,7 +530,7 @@ jobs:
 
               uci set dhcp.@dnsmasq[0].noresolv='1'
               uci set dhcp.@dnsmasq[0].localuse='1'
-              uci set dhcp.@dnsmasq[0].rebind_protection='0'
+              uci set dhcp.@dnsmasq[0].rebind_protection='1'
               uci set dhcp.@dnsmasq[0].cachesize='0'
               uci set dhcp.@dnsmasq[0].dns_forward_max='300'
               uci -q delete dhcp.@dnsmasq[0].server || true
@@ -665,7 +664,7 @@ jobs:
           esac
           NT_RPCD_EOF
 
-          # 5. /usr/libexec/nettrafficd (Dilengkapi ISP Detector, Public IP, Ping/Jitter/Loss Probe & Per-WAN Latency)
+          # 5. /usr/libexec/nettrafficd (Dilengkapi ISP Detector HTTPS, Public IP, Ping/Jitter/Loss Probe & Per-WAN Latency)
           cat <<'NETTRAFFICD_EOF' > package/base-files/files/usr/libexec/nettrafficd
           #!/bin/sh
           # nettrafficd - Persistent Multi-WAN, ISP & Latency Traffic Monitor for LuCI.
@@ -728,6 +727,20 @@ jobs:
 
           clean_str() {
           	printf '%s' "$1" | tr -d '"\\\r\n\t' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+          }
+
+          is_dev_up() {
+          	_ud="$1"
+          	_uc=""; _uo=""
+          	read -r _uc < "$SYS_NET/$_ud/carrier" 2>/dev/null || true
+          	read -r _uo < "$SYS_NET/$_ud/operstate" 2>/dev/null || true
+          	[ "$_uc" = "1" ] || [ "$_uo" = "up" ] && return 0
+          	if command -v ip >/dev/null 2>&1; then
+          		case "$(ip -4 addr show dev "$_ud" 2>/dev/null)" in
+          			*"inet "*) return 0 ;;
+          		esac
+          	fi
+          	return 1
           }
 
           read_uptime() {
@@ -808,7 +821,7 @@ jobs:
           	fi
 
           	if command -v ubus >/dev/null 2>&1; then
-          		for _if in wan1 wan2 wan3 wan4 wanusb wwan wwan2; do
+          		for _if in wan wan1 wan2 wan3 wan4 wanusb wwan wwan2; do
           			_l3="$(ubus call "network.interface.$_if" status 2>/dev/null | \
           				sed -n 's/.*"l3_device"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | \
           				head -n 1)"
@@ -817,7 +830,7 @@ jobs:
           	fi
 
           	if command -v uci >/dev/null 2>&1; then
-          		for _if in wan1 wan2 wan3 wan4 wanusb wwan wwan2; do
+          		for _if in wan wan1 wan2 wan3 wan4 wanusb wwan wwan2; do
           			_d="$(uci -q get "network.$_if.device" 2>/dev/null)"
           			[ -n "$_d" ] || _d="$(uci -q get "network.$_if.ifname" 2>/dev/null)"
           			add_wan "$_d"
@@ -1225,14 +1238,11 @@ jobs:
           		fi
           	fi
 
-          	# 3. Ukur Ping per Interface Uplink Aktif
+          	# 3. Ukur Ping per Interface Uplink Aktif (Mendukung Ethernet, USB Tethering, WWAN & PPPoE)
           	_wptmp="$WANPING_FILE.$$.tmp"
           	: > "$_wptmp"
           	for _d in $_devs; do
-          		_c=""; _o=""
-          		read -r _c < "$SYS_NET/$_d/carrier" 2>/dev/null || true
-          		read -r _o < "$SYS_NET/$_d/operstate" 2>/dev/null || true
-          		if [ "$_c" = "1" ] || [ "$_o" = "up" ]; then
+          		if is_dev_up "$_d"; then
           			_wp="$(ping -I "$_d" -c 2 -W 1 1.1.1.1 2>/dev/null | awk -F'=' '/round-trip|rtt/ {
           				gsub(/^[ \t]+| ms.*$/, "", $2)
           				split($2, a, "/")
@@ -1252,7 +1262,7 @@ jobs:
           		_dns_ok="true"
           	fi
 
-          	# 5. Deteksi ISP, ASN, IP Publik & Lokasi (Cache 120 detik atau saat dipaksa / online baru)
+          	# 5. Deteksi ISP, ASN, IP Publik & Lokasi (Prioritas HTTPS, Cache 120 detik)
           	_pub_ip=""
           	_isp=""
           	_asn=""
@@ -1275,40 +1285,41 @@ jobs:
           	is_uint "$_cache_ts" || _cache_ts=0
 
           	if [ "$_online" = "true" ] && { [ "$_force" = "1" ] || [ -z "$_pub_ip" ] || [ $((_now - _cache_ts)) -ge 120 ]; }; then
+          		_new_ip=""
           		_raw=""
           		if command -v uclient-fetch >/dev/null 2>&1; then
-          			_raw="$(uclient-fetch -q -T 4 -O - 'http://ip-api.com/json/?fields=status,country,city,isp,org,as,query' 2>/dev/null || true)"
+          			_raw="$(uclient-fetch -q -T 4 -O - 'https://ipinfo.io/json' 2>/dev/null || true)"
           		elif command -v wget >/dev/null 2>&1; then
-          			_raw="$(wget -q -T 4 -O - 'http://ip-api.com/json/?fields=status,country,city,isp,org,as,query' 2>/dev/null || true)"
+          			_raw="$(wget -q -T 4 -O - 'https://ipinfo.io/json' 2>/dev/null || true)"
           		fi
 
-          		_new_ip=""
           		if [ -n "$_raw" ] && command -v jsonfilter >/dev/null 2>&1; then
-          			_st="$(printf '%s' "$_raw" | jsonfilter -e '@.status' 2>/dev/null)"
-          			if [ "$_st" = "success" ]; then
-          				_new_ip="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.query' 2>/dev/null)")"
-          				_new_isp="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.isp' 2>/dev/null)")"
-          				[ -n "$_new_isp" ] || _new_isp="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.org' 2>/dev/null)")"
-          				_new_asn="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.as' 2>/dev/null | awk '{print $1}')")"
-          				_new_city="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.city' 2>/dev/null)")"
-          				_new_country="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.country' 2>/dev/null)")"
-          			fi
+          			_new_ip="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.ip' 2>/dev/null)")"
+          			_org="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.org' 2>/dev/null)")"
+          			_new_asn="$(printf '%s' "$_org" | awk '{print $1}')"
+          			_new_isp="$(printf '%s' "$_org" | sed 's/^AS[0-9]*[[:space:]]*//')"
+          			_new_city="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.city' 2>/dev/null)")"
+          			_new_country="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.country' 2>/dev/null)")"
           		fi
 
           		if [ -z "$_new_ip" ]; then
           			_raw2=""
           			if command -v uclient-fetch >/dev/null 2>&1; then
-          				_raw2="$(uclient-fetch -q -T 4 -O - 'https://ipinfo.io/json' 2>/dev/null || true)"
+          				_raw2="$(uclient-fetch -q -T 4 -O - 'http://ip-api.com/json/?fields=status,country,city,isp,org,as,query' 2>/dev/null || true)"
           			elif command -v wget >/dev/null 2>&1; then
-          				_raw2="$(wget -q -T 4 -O - 'https://ipinfo.io/json' 2>/dev/null || true)"
+          				_raw2="$(wget -q -T 4 -O - 'http://ip-api.com/json/?fields=status,country,city,isp,org,as,query' 2>/dev/null || true)"
           			fi
+
           			if [ -n "$_raw2" ] && command -v jsonfilter >/dev/null 2>&1; then
-          				_new_ip="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.ip' 2>/dev/null)")"
-          				_org2="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.org' 2>/dev/null)")"
-          				_new_asn="$(printf '%s' "$_org2" | awk '{print $1}')"
-          				_new_isp="$(printf '%s' "$_org2" | sed 's/^AS[0-9]*[[:space:]]*//')"
-          				_new_city="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.city' 2>/dev/null)")"
-          				_new_country="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.country' 2>/dev/null)")"
+          				_st="$(printf '%s' "$_raw2" | jsonfilter -e '@.status' 2>/dev/null)"
+          				if [ "$_st" = "success" ]; then
+          					_new_ip="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.query' 2>/dev/null)")"
+          					_new_isp="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.isp' 2>/dev/null)")"
+          					[ -n "$_new_isp" ] || _new_isp="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.org' 2>/dev/null)")"
+          					_new_asn="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.as' 2>/dev/null | awk '{print $1}')")"
+          					_new_city="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.city' 2>/dev/null)")"
+          					_new_country="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.country' 2>/dev/null)")"
+          				fi
           			fi
           		fi
 
@@ -1479,14 +1490,12 @@ jobs:
 
           	_uplinks=""
           	for _d in $WAN_DEVS; do
-          		_carrier=""; _oper=""; _speed=""; _duplex=""
-          		read -r _carrier < "$SYS_NET/$_d/carrier" 2>/dev/null || true
-          		read -r _oper < "$SYS_NET/$_d/operstate" 2>/dev/null || true
+          		_speed=""; _duplex=""
           		read -r _speed < "$SYS_NET/$_d/speed" 2>/dev/null || true
           		read -r _duplex < "$SYS_NET/$_d/duplex" 2>/dev/null || true
 
           		_up_json=false
-          		if [ "$_carrier" = "1" ] || [ "$_oper" = "up" ]; then
+          		if is_dev_up "$_d"; then
           			_up_json=true
           		fi
           		is_uint "$_speed" || _speed=0
@@ -1550,14 +1559,12 @@ jobs:
 
           	_iface_cards=""
           	for _d in $MON_DEVS; do
-          		_carrier=""; _oper=""; _speed=""; _duplex=""
-          		read -r _carrier < "$SYS_NET/$_d/carrier" 2>/dev/null || true
-          		read -r _oper < "$SYS_NET/$_d/operstate" 2>/dev/null || true
+          		_speed=""; _duplex=""
           		read -r _speed < "$SYS_NET/$_d/speed" 2>/dev/null || true
           		read -r _duplex < "$SYS_NET/$_d/duplex" 2>/dev/null || true
 
           		_up_json=false
-          		if [ "$_carrier" = "1" ] || [ "$_oper" = "up" ]; then
+          		if is_dev_up "$_d"; then
           			_up_json=true
           		fi
           		is_uint "$_speed" || _speed=0
@@ -1619,7 +1626,7 @@ jobs:
           		_iface_cards="$_iface_cards{\"device\":\"$_d\",\"label\":\"$_label\",\"kind\":\"$_kind\",\"wan\":$_wan_json,\"up\":$_up_json,\"speed\":$_speed,\"duplex\":\"$_duplex\",\"rx_rate\":$_rr,\"tx_rate\":$_rt,\"rx_total\":$_tr,\"tx_total\":$_tt,\"history\":$_ih}"
           	done
 
-          	_hist="$(awk 'BEGIN { printf "[" } { printf "%s[%s,%s]", (NR > 1 ? "," : ""), $1, $2 } END { printf "]" }' "$HISTFILE" 2>/dev/null)"
+          	_hist="$(json_history "$HISTFILE")"
           	[ -n "$_hist" ] || _hist="[]"
 
           	_tmp="$STATUS_FILE.$$.tmp"
@@ -3407,6 +3414,7 @@ jobs:
             - **Max Performance & Zero-Spike Latency:** Native Fullcone NAT, TCP BBR + `fq_codel` + DSCP EF Gaming Priority, 4-thread static IRQ/RPS/XPS balancer.
             - **SmartDNS IX Peering:** Port `6053` (DoH/DoT anti-blokir) & Port `6054` (`fastest-ip` peering IIX/OpenIXP/JKT-IX khusus gaming).
             - **Topologi Port:** Port fisik **WAN (biru)** masuk ke `br-lan` (`192.168.11.1`) sebagai LAN, sedangkan `lan1`–`lan4` (`wan1`–`wan4`), `wanusb`, `wwan`, & `wwan2` aktif di **MWAN3** dengan sticky gaming session.
+            - **Traffic Monitor v2:** Deteksi ISP (HTTPS), IP publik, latency/jitter/packet loss, per-WAN ping, serta monitoring 5 port fisik & seluruh interface.
             - **WiFi:** 2.4GHz `ImmortalWrt` (pass: `internet`) | 5GHz `ImmortalWrt-5GHZ` (pass: `internetcepat`).
             - **Login LuCI:** `root` / `indonesiaraya`.
             - **Auto Maintenance 03:00:** Pembersihan RAM, log, & cache otomatis setiap pukul `03:00`.
