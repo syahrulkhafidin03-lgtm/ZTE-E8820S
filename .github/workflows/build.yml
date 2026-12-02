@@ -609,7 +609,7 @@ jobs:
           exit 0
           NT_UCI_EOF
 
-          # 4. /usr/libexec/rpcd/nettraffic
+          # 4. /usr/libexec/rpcd/nettraffic (Mendukung status, probe ping/ISP instan & reset)
           cat <<'NT_RPCD_EOF' > package/base-files/files/usr/libexec/rpcd/nettraffic
           #!/bin/sh
           # rpcd plugin for luci-app-nettraffic.
@@ -620,7 +620,7 @@ jobs:
 
           case "$1" in
           	list)
-          		printf '%s\n' '{"status":{},"reset":{}}'
+          		printf '%s\n' '{"status":{},"reset":{},"probe":{}}'
           		;;
           	call)
           		case "$2" in
@@ -629,8 +629,18 @@ jobs:
           					cat "$STATUS_FILE"
           				else
           					cat <<'EOF'
-          {"ok":false,"error":"Monitor belum berjalan","wan_detected":false,"interfaces":[],"ifaces":[],"usb_found":false,"uplinks":[],"rx_rate":0,"tx_rate":0,"rx_total":0,"tx_total":0,"day_rx":0,"day_tx":0,"month_rx":0,"month_tx":0,"ports":[],"system":null,"history":[],"interval":2,"save_interval":60}
+          {"ok":false,"error":"Monitor belum berjalan","wan_detected":false,"interfaces":[],"ifaces":[],"usb_found":false,"uplinks":[],"isp":null,"rx_rate":0,"tx_rate":0,"rx_total":0,"tx_total":0,"day_rx":0,"day_tx":0,"month_rx":0,"month_tx":0,"ports":[],"system":null,"history":[],"interval":2,"save_interval":60}
           EOF
+          				fi
+          				;;
+          			probe)
+          				_pid=""
+          				[ -s "$PID_FILE" ] && read -r _pid < "$PID_FILE" 2>/dev/null
+          				if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
+          					kill -USR2 "$_pid" 2>/dev/null
+          					printf '%s\n' '{"ok":true}'
+          				else
+          					printf '%s\n' '{"ok":false,"error":"Monitor tidak berjalan"}'
           				fi
           				;;
           			reset)
@@ -651,10 +661,10 @@ jobs:
           esac
           NT_RPCD_EOF
 
-          # 5. /usr/libexec/nettrafficd
+          # 5. /usr/libexec/nettrafficd (Dilengkapi ISP Detector, Public IP, Ping/Jitter/Loss Probe & Per-WAN Latency)
           cat <<'NETTRAFFICD_EOF' > package/base-files/files/usr/libexec/nettrafficd
           #!/bin/sh
-          # nettrafd - small persistent WAN traffic monitor for LuCI.
+          # nettrafficd - Persistent Multi-WAN, ISP & Latency Traffic Monitor for LuCI.
 
           PATH="${NETTRAFFIC_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
           export PATH
@@ -677,12 +687,17 @@ jobs:
           IFHIST_STATE_DIR="$STATE_DIR/ifhist"
           RATES_FILE="$RUN_DIR/rates"
           WANINFO_FILE="$RUN_DIR/waninfo"
+          WANPING_FILE="$RUN_DIR/wanping"
           SYSINFO_FILE="$RUN_DIR/system.json"
+          ISPINFO_FILE="$RUN_DIR/isp.json"
+          ISPCACHE_FILE="$RUN_DIR/isp.cache"
+          PROBE_LOCK="$RUN_DIR/probe.lock"
 
           INTERVAL=2
           SAVE_INTERVAL=60
           HISTORY_LEN=60
           SYSINFO_INTERVAL=10
+          PROBE_INTERVAL=15
           CONF_IFACES=""
           CONF_PORTS=""
           MON_DEVS=""
@@ -705,6 +720,10 @@ jobs:
           		*.*.*) return 1 ;;
           	esac
           	return 0
+          }
+
+          clean_str() {
+          	printf '%s' "$1" | tr -d '"\\\r\n\t' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
           }
 
           read_uptime() {
@@ -757,6 +776,8 @@ jobs:
           add_wan() {
           	_d="$1"
           	[ -n "$_d" ] || return 0
+          	[ "$_d" = "br-lan" ] && return 0
+          	[ "$_d" = "wan" ] && return 0
           	[ -d "$SYS_NET/$_d" ] || return 0
           	case " $WAN_DEVS " in
           		*" $_d "*) return 0 ;;
@@ -791,7 +812,7 @@ jobs:
           		done
           	fi
 
-          	if [ -z "$WAN_DEVS" ] && command -v uci >/dev/null 2>&1; then
+          	if command -v uci >/dev/null 2>&1; then
           		for _if in wan1 wan2 wan3 wan4 wanusb wwan wwan2; do
           			_d="$(uci -q get "network.$_if.device" 2>/dev/null)"
           			[ -n "$_d" ] || _d="$(uci -q get "network.$_if.ifname" 2>/dev/null)"
@@ -850,13 +871,13 @@ jobs:
 
           detect_monitors() {
           	MON_DEVS=""
+          	add_mon wan
           	for _n in 1 2 3 4; do
           		add_mon "lan$_n"
           	done
           	for _d in $CONF_PORTS; do
           		add_mon "$_d"
           	done
-          	add_mon wan
           	add_mon br-lan
           	detect_usb
           	for _d in $USB_DEVS; do
@@ -1074,129 +1095,19 @@ jobs:
           	printf '%s|%s|%s|%s|%s\n' "$_label" "$_dev" "$_up" "$_speed" "$_duplex" >> "$_file"
           }
 
-          collect_swconfig() {
-          	_file="$1"
-          	command -v swconfig >/dev/null 2>&1 || return 1
-
-          	_sw="$(swconfig list 2>/dev/null | sed -n 's/.*\(switch[0-9][0-9]*\).*/\1/p' | head -n 1)"
-          	[ -n "$_sw" ] || _sw=switch0
-          	_out="$(swconfig dev "$_sw" show 2>/dev/null)"
-          	[ -n "$_out" ] || return 1
-
-          	_info="$RUN_DIR/swports"
-          	printf '%s\n' "$_out" | awk '
-          		/^Port [0-9]+:/ { p = $2; sub(/:$/, "", p); next }
-          		/link:/ {
-          			up = ($0 ~ /link:up/) ? 1 : 0
-          			sp = 0
-          			if (match($0, /speed:[0-9]+/))
-          				sp = substr($0, RSTART + 6, RLENGTH - 6)
-          			dup = ""
-          			if ($0 ~ /full-duplex/) dup = "full"
-          			else if ($0 ~ /half-duplex/) dup = "half"
-          			if (p != "")
-          				print p "|" up "|" sp "|" dup
-          		}
-          	' > "$_info"
-
-          	_members="$(printf '%s\n' "$_out" | awk '
-          		/^VLAN 1:/ { f = 1; next }
-          		f && /ports:/ { sub(/^[ \t]*ports:[ \t]*/, ""); print; exit }
-          	')"
-          	[ -n "$_members" ] || _members="$(awk -F'|' '{ print $1 }' "$_info" | tr '\n' ' ')"
-
-          	_n=1
-          	for _p in $_members; do
-          		case "$_p" in
-          			*t) continue ;;
-          		esac
-          		_p="${_p%\*}"
-          		_line="$(awk -F'|' -v p="$_p" '$1 == p { print $2 "|" $3 "|" $4; exit }' "$_info")"
-          		[ -n "$_line" ] || continue
-          		_up="${_line%%|*}"
-          		_rest="${_line#*|}"
-          		_speed="${_rest%%|*}"
-          		_dup="${_rest#*|}"
-          		printf 'LAN %s|switch%s/%s|%s|%s|%s\n' \
-          			"$_n" "$_sw" "$_p" "$_up" "$_speed" "$_dup" >> "$_file"
-          		_n=$((_n + 1))
-          		[ "$_n" -gt 4 ] && break
-          	done
-          }
-
-          add_ports_from_list() {
-          	_list="$1"
-          	_file="$2"
-          	_n=1
-
-          	for _dev in $_list; do
-          		case "$_dev" in
-          			wlan*|phy*|bat*|mesh*|vxlan*|tun*|tap*|br-*|lo|'')
-          				continue
-          				;;
-          		esac
-          		[ -d "$SYS_NET/$_dev" ] || continue
-          		_lbl="LAN $_n"
-          		[ "$_dev" = "wan" ] && _lbl="LAN (Port WAN)"
-          		port_add "$_lbl" "$_dev" "$_file"
-          		_n=$((_n + 1))
-          		[ "$_n" -gt 4 ] && break
-          	done
-          }
-
-          collect_named_ports() {
-          	_file="$1"
-          	_list=""
-
-          	if command -v ubus >/dev/null 2>&1; then
-          		_out="$(ubus call network.device status '{"name":"br-lan"}' 2>/dev/null)"
-          		_list="$(printf '%s\n' "$_out" | \
-          			sed -n 's/.*"bridge-members"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' | \
-          			tr ',' '\n' | sed 's/[][",:{}]//g')"
-          	fi
-
-          	add_ports_from_list "$_list" "$_file"
-
-          	_n="$(awk 'END { print NR }' "$_file" 2>/dev/null)"
-          	if { ! is_uint "$_n" || [ "$_n" -eq 0 ]; } && \
-          	   command -v jsonfilter >/dev/null 2>&1 && [ -r /etc/board.json ]; then
-          		_list="$(jsonfilter -i /etc/board.json -e '@.network.lan.ports[*]' 2>/dev/null)"
-          		add_ports_from_list "$_list" "$_file"
-          	fi
-          }
-
           collect_ports() {
           	_tmp="$PORTS_FILE.$$.tmp"
           	: > "$_tmp"
 
-          	_count=0
-          	if [ -n "$CONF_PORTS" ]; then
-          		_n=1
-          		for _dev in $CONF_PORTS; do
-          			[ -d "$SYS_NET/$_dev" ] || continue
-          			_lbl="LAN $_n"
-          			[ "$_dev" = "wan" ] && _lbl="LAN (Port WAN)"
-          			port_add "$_lbl" "$_dev" "$_tmp"
-          			_n=$((_n + 1))
-          			_count=$((_count + 1))
-          		done
-          	else
-          		collect_named_ports "$_tmp"
-          		_count="$(awk 'END { print NR }' "$_tmp" 2>/dev/null)"
-          		is_uint "$_count" || _count=0
-          		if [ "$_count" -eq 0 ]; then
-          			for _n in 1 2 3 4; do
-          				_dev="lan$_n"
-          				if [ -d "$SYS_NET/$_dev" ]; then
-          					port_add "LAN $_n" "$_dev" "$_tmp"
-          					_count=$((_count + 1))
-          				fi
-          			done
-          		fi
-          		if [ "$_count" -eq 0 ]; then
-          			collect_swconfig "$_tmp"
-          		fi
+          	if [ -d "$SYS_NET/wan" ]; then
+          		port_add "LAN (Port WAN)" "wan" "$_tmp"
           	fi
+          	for _n in 1 2 3 4; do
+          		_dev="lan$_n"
+          		if [ -d "$SYS_NET/$_dev" ]; then
+          			port_add "WAN $_n (LAN$_n)" "$_dev" "$_tmp"
+          		fi
+          	done
 
           	mv -f "$_tmp" "$PORTS_FILE"
           }
@@ -1213,6 +1124,22 @@ jobs:
           		fi
           	done < "$RATES_FILE"
           	printf '0 0\n'
+          }
+
+          get_wan_ping() {
+          	[ -s "$WANPING_FILE" ] || { printf 'null\n'; return 0; }
+          	while IFS='|' read -r _wd _wp; do
+          		[ -n "$_wd" ] || continue
+          		if [ "$_wd" = "$1" ]; then
+          			if is_num "$_wp"; then
+          				printf '%s\n' "$_wp"
+          			else
+          				printf 'null\n'
+          			fi
+          			return 0
+          		fi
+          	done < "$WANPING_FILE"
+          	printf 'null\n'
           }
 
           collect_wan_info() {
@@ -1241,6 +1168,175 @@ jobs:
           		' > "$_tmp"
           	fi
           	mv -f "$_tmp" "$WANINFO_FILE"
+          }
+
+          run_isp_ping_probe() {
+          	_force="$1"
+          	_devs="$2"
+          	mkdir "$PROBE_LOCK" 2>/dev/null || return 0
+          	trap 'rmdir "$PROBE_LOCK" 2>/dev/null || true' EXIT
+
+          	_now="$(date +%s)"
+
+          	# 1. Ukur Ping IX/Cloudflare (1.1.1.1), Jitter & Packet Loss
+          	_ping_cf="null"
+          	_jitter="null"
+          	_loss="100"
+          	_online="false"
+          	_pout="$(ping -c 3 -W 1 -i 0.2 1.1.1.1 2>/dev/null || true)"
+          	if [ -n "$_pout" ]; then
+          		_pl="$(printf '%s\n' "$_pout" | awk -F',' '/packet loss/ { gsub(/[^0-9]/, "", $3); print $3; exit }')"
+          		is_uint "$_pl" && _loss="$_pl"
+          		_rtt="$(printf '%s\n' "$_pout" | awk -F'=' '/round-trip|rtt/ {
+          			gsub(/^[ \t]+| ms.*$/, "", $2)
+          			split($2, a, "/")
+          			if (a[1] != "" && a[2] != "" && a[3] != "") {
+          				j = a[3] - a[1]
+          				if (j < 0) j = 0
+          				printf "%.1f|%.1f", a[2], j
+          			}
+          			exit
+          		}')"
+          		if [ -n "$_rtt" ]; then
+          			_ping_cf="${_rtt%%|*}"
+          			_jitter="${_rtt#*|}"
+          			is_num "$_ping_cf" && _online="true" || _ping_cf="null"
+          			is_num "$_jitter" || _jitter="null"
+          		fi
+          	fi
+
+          	# 2. Ukur Ping Sekunder Google (8.8.8.8)
+          	_ping_gg="null"
+          	_pout2="$(ping -c 2 -W 1 -i 0.2 8.8.8.8 2>/dev/null || true)"
+          	if [ -n "$_pout2" ]; then
+          		_rtt2="$(printf '%s\n' "$_pout2" | awk -F'=' '/round-trip|rtt/ {
+          			gsub(/^[ \t]+| ms.*$/, "", $2)
+          			split($2, a, "/")
+          			if (a[2] != "") printf "%.1f", a[2]
+          			exit
+          		}')"
+          		if is_num "$_rtt2"; then
+          			_ping_gg="$_rtt2"
+          			_online="true"
+          		fi
+          	fi
+
+          	# 3. Ukur Ping per Interface Uplink Aktif
+          	_wptmp="$WANPING_FILE.$$.tmp"
+          	: > "$_wptmp"
+          	for _d in $_devs; do
+          		_c=""; _o=""
+          		read -r _c < "$SYS_NET/$_d/carrier" 2>/dev/null || true
+          		read -r _o < "$SYS_NET/$_d/operstate" 2>/dev/null || true
+          		if [ "$_c" = "1" ] || [ "$_o" = "up" ]; then
+          			_wp="$(ping -I "$_d" -c 2 -W 1 -i 0.2 1.1.1.1 2>/dev/null | awk -F'=' '/round-trip|rtt/ {
+          				gsub(/^[ \t]+| ms.*$/, "", $2)
+          				split($2, a, "/")
+          				if (a[2] != "") printf "%.1f", a[2]
+          				exit
+          			}')"
+          			if is_num "$_wp"; then
+          				printf '%s|%s\n' "$_d" "$_wp" >> "$_wptmp"
+          			fi
+          		fi
+          	done
+          	mv -f "$_wptmp" "$WANPING_FILE"
+
+          	# 4. Cek Status DNS Resolver (SmartDNS / Dnsmasq)
+          	_dns_ok="false"
+          	if nslookup -timeout=2 cloudflare.com 127.0.0.1 >/dev/null 2>&1; then
+          		_dns_ok="true"
+          	fi
+
+          	# 5. Deteksi ISP, ASN, IP Publik & Lokasi (Cache 120 detik atau saat dipaksa / online baru)
+          	_pub_ip=""
+          	_isp=""
+          	_asn=""
+          	_city=""
+          	_country=""
+          	_cache_ts=0
+
+          	if [ -s "$ISPCACHE_FILE" ]; then
+          		while IFS='=' read -r _k _v; do
+          			case "$_k" in
+          				ts) _cache_ts="$_v" ;;
+          				ip) _pub_ip="$_v" ;;
+          				isp) _isp="$_v" ;;
+          				asn) _asn="$_v" ;;
+          				city) _city="$_v" ;;
+          				country) _country="$_v" ;;
+          			esac
+          		done < "$ISPCACHE_FILE"
+          	fi
+          	is_uint "$_cache_ts" || _cache_ts=0
+
+          	if [ "$_online" = "true" ] && { [ "$_force" = "1" ] || [ -z "$_pub_ip" ] || [ $((_now - _cache_ts)) -ge 120 ]; }; then
+          		_raw=""
+          		if command -v uclient-fetch >/dev/null 2>&1; then
+          			_raw="$(uclient-fetch -q -T 4 -O - 'http://ip-api.com/json/?fields=status,country,city,isp,org,as,query' 2>/dev/null || true)"
+          		elif command -v wget >/dev/null 2>&1; then
+          			_raw="$(wget -q -T 4 -O - 'http://ip-api.com/json/?fields=status,country,city,isp,org,as,query' 2>/dev/null || true)"
+          		fi
+
+          		_new_ip=""
+          		if [ -n "$_raw" ] && command -v jsonfilter >/dev/null 2>&1; then
+          			_st="$(printf '%s' "$_raw" | jsonfilter -e '@.status' 2>/dev/null)"
+          			if [ "$_st" = "success" ]; then
+          				_new_ip="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.query' 2>/dev/null)")"
+          				_new_isp="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.isp' 2>/dev/null)")"
+          				[ -n "$_new_isp" ] || _new_isp="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.org' 2>/dev/null)")"
+          				_new_asn="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.as' 2>/dev/null | awk '{print $1}')")"
+          				_new_city="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.city' 2>/dev/null)")"
+          				_new_country="$(clean_str "$(printf '%s' "$_raw" | jsonfilter -e '@.country' 2>/dev/null)")"
+          			fi
+          		fi
+
+          		if [ -z "$_new_ip" ]; then
+          			_raw2=""
+          			if command -v uclient-fetch >/dev/null 2>&1; then
+          				_raw2="$(uclient-fetch -q -T 4 -O - 'https://ipinfo.io/json' 2>/dev/null || true)"
+          			elif command -v wget >/dev/null 2>&1; then
+          				_raw2="$(wget -q -T 4 -O - 'https://ipinfo.io/json' 2>/dev/null || true)"
+          			fi
+          			if [ -n "$_raw2" ] && command -v jsonfilter >/dev/null 2>&1; then
+          				_new_ip="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.ip' 2>/dev/null)")"
+          				_org2="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.org' 2>/dev/null)")"
+          				_new_asn="$(printf '%s' "$_org2" | awk '{print $1}')"
+          				_new_isp="$(printf '%s' "$_org2" | sed 's/^AS[0-9]*[[:space:]]*//')"
+          				_new_city="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.city' 2>/dev/null)")"
+          				_new_country="$(clean_str "$(printf '%s' "$_raw2" | jsonfilter -e '@.country' 2>/dev/null)")"
+          			fi
+          		fi
+
+          		if [ -n "$_new_ip" ]; then
+          			_pub_ip="$_new_ip"
+          			_isp="$_new_isp"
+          			_asn="$_new_asn"
+          			_city="$_new_city"
+          			_country="$_new_country"
+          			_ctmp="$ISPCACHE_FILE.$$.tmp"
+          			{
+          				printf 'ts=%s\n' "$_now"
+          				printf 'ip=%s\n' "$_pub_ip"
+          				printf 'isp=%s\n' "$_isp"
+          				printf 'asn=%s\n' "$_asn"
+          				printf 'city=%s\n' "$_city"
+          				printf 'country=%s\n' "$_country"
+          			} > "$_ctmp"
+          			mv -f "$_ctmp" "$ISPCACHE_FILE"
+          		fi
+          	fi
+
+          	_itmp="$ISPINFO_FILE.$$.tmp"
+          	printf '{"online":%s,"dns_ok":%s,"public_ip":"%s","isp":"%s","asn":"%s","city":"%s","country":"%s","ping_cf":%s,"ping_gg":%s,"jitter":%s,"loss":%s,"checked_at":%s}\n' \
+          		"$_online" "$_dns_ok" \
+          		"$(clean_str "$_pub_ip")" \
+          		"$(clean_str "$_isp")" \
+          		"$(clean_str "$_asn")" \
+          		"$(clean_str "$_city")" \
+          		"$(clean_str "$_country")" \
+          		"$_ping_cf" "$_ping_gg" "$_jitter" "$_loss" "$_now" > "$_itmp"
+          	mv -f "$_itmp" "$ISPINFO_FILE"
           }
 
           collect_system() {
@@ -1419,6 +1515,8 @@ jobs:
           			_active=true
           		fi
 
+          		_wping="$(get_wan_ping "$_d")"
+
           		_tr=0; _tt=0
           		_st="$(get_dev "$_d")"
           		if [ -n "$_st" ]; then
@@ -1440,7 +1538,7 @@ jobs:
           		fi
 
           		[ -n "$_uplinks" ] && _uplinks="$_uplinks,"
-          		_uplinks="$_uplinks{\"device\":\"$_d\",\"up\":$_up_json,\"speed\":$_speed,\"duplex\":\"$_duplex\",\"address\":\"$_addr\",\"gateway\":\"$_gw\",\"metric\":$_metric,\"active\":$_active,\"rx_rate\":$_rr,\"tx_rate\":$_rt,\"rx_total\":$_tr,\"tx_total\":$_tt}"
+          		_uplinks="$_uplinks{\"device\":\"$_d\",\"up\":$_up_json,\"speed\":$_speed,\"duplex\":\"$_duplex\",\"address\":\"$_addr\",\"gateway\":\"$_gw\",\"metric\":$_metric,\"active\":$_active,\"ping\":$_wping,\"rx_rate\":$_rr,\"tx_rate\":$_rt,\"rx_total\":$_tr,\"tx_total\":$_tt}"
           	done
 
           	_usb_found=false
@@ -1524,7 +1622,7 @@ jobs:
           	{
           		printf '{\n'
           		printf '  "ok": true,\n'
-          		printf '  "version": 1,\n'
+          		printf '  "version": 2,\n'
           		printf '  "time": %s,\n' "$_now"
           		printf '  "uptime": %s,\n' "${_uptime:-0}"
           		printf '  "wan_detected": %s,\n' "$_wan_ok"
@@ -1546,6 +1644,13 @@ jobs:
           		printf '  "save_interval": %s,\n' "$SAVE_INTERVAL"
           		printf '  "saved_at": %s,\n' "${SAVED_AT:-0}"
           		printf '  "ports": [%s],\n' "$_ports"
+          		printf '  "isp": '
+          		if [ -s "$ISPINFO_FILE" ]; then
+          			cat "$ISPINFO_FILE"
+          		else
+          			printf 'null\n'
+          		fi
+          		printf ',\n'
           		printf '  "system": '
           		if [ -s "$SYSINFO_FILE" ]; then
           			cat "$SYSINFO_FILE"
@@ -1584,6 +1689,7 @@ jobs:
           load_config
 
           mkdir -p "$STATE_DIR" "$RUN_DIR" || exit 1
+          rmdir "$PROBE_LOCK" 2>/dev/null || true
           echo $$ > "$PIDFILE"
           : > "$DEVFILE"
           : > "$HISTFILE"
@@ -1612,17 +1718,21 @@ jobs:
           LAST_DATE_CHECK=0
           LAST_SAVE_INT=0
           LAST_SYSINFO=0
+          LAST_PROBE=0
           RESET_REQUESTED=0
+          PROBE_REQUESTED=0
           STOP_REQUESTED=0
 
           trap 'STOP_REQUESTED=1' TERM INT
           trap 'RESET_REQUESTED=1' USR1
+          trap 'PROBE_REQUESTED=1' USR2
 
           detect_wan
           detect_monitors
           restore_history
           collect_system
           collect_wan_info
+          run_isp_ping_probe 1 "$WAN_DEVS" &
 
           log "started (interval=${INTERVAL}s, save=${SAVE_INTERVAL}s)"
 
@@ -1637,6 +1747,15 @@ jobs:
           		detect_monitors
           		collect_wan_info
           		LAST_DETECT="$_uptime_int"
+          	fi
+
+          	if [ "$PROBE_REQUESTED" = 1 ]; then
+          		PROBE_REQUESTED=0
+          		LAST_PROBE="$_uptime_int"
+          		run_isp_ping_probe 1 "$WAN_DEVS" &
+          	elif [ $((_uptime_int - LAST_PROBE)) -ge "$PROBE_INTERVAL" ]; then
+          		LAST_PROBE="$_uptime_int"
+          		run_isp_ping_probe 0 "$WAN_DEVS" &
           	fi
 
           	if [ "$RESET_REQUESTED" = 1 ]; then
@@ -1788,7 +1907,7 @@ jobs:
           		},
           		"write": {
           			"ubus": {
-          				"nettraffic": [ "reset" ]
+          				"nettraffic": [ "reset", "probe" ]
           			}
           		}
           	}
@@ -1815,7 +1934,14 @@ jobs:
           	expect: { '': {} }
           });
 
+          var callProbe = rpc.declare({
+          	object: 'nettraffic',
+          	method: 'probe',
+          	expect: { '': {} }
+          });
+
           var THEME_KEY = 'nettraffic.theme';
+          var MASK_KEY = 'nettraffic.maskip';
 
           var THEMES = [
           	{ id: 'emerald', name: 'Emerald', rx: '#22c55e', tx: '#3b82f6', accent: '#10b981' },
@@ -1826,119 +1952,160 @@ jobs:
           ];
 
           var CSS = [
-          	'.nt-page { padding-bottom: 24px; --nt-rx: #22c55e; --nt-tx: #3b82f6; --nt-accent: #10b981; --nt-accent-soft: rgba(16, 185, 129, .15); }',
+          	'.nt-page, .nt-page * { box-sizing: border-box; }',
+          	'.nt-page { padding-bottom: 28px; --nt-rx: #22c55e; --nt-tx: #3b82f6; --nt-accent: #10b981; --nt-accent-soft: rgba(16, 185, 129, .15); }',
           	'.nt-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 0 0 18px; }',
-          	'.nt-title { margin: 0; font-size: 1.55rem; line-height: 1.2; }',
-          	'.nt-sub { margin: 4px 0 0; color: var(--text-color-low, #777); font-size: .875rem; }',
+          	'.nt-title { margin: 0; font-size: 1.55rem; font-weight: 700; line-height: 1.2; }',
+          	'.nt-sub { margin: 4px 0 0; color: var(--text-color-low, #777); font-size: .86rem; }',
           	'.nt-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }',
-          	'.nt-btn { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; border: 1px solid var(--border-color, #ddd); border-radius: 9px; background: var(--background-color-high, #fff); color: var(--text-color, #222); font-size: .8rem; font-weight: 600; line-height: 1.2; cursor: pointer; white-space: nowrap; }',
+          	'.nt-btn { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; border: 1px solid var(--border-color, #ddd); border-radius: 9px; background: var(--background-color-high, #fff); color: var(--text-color, #222); font-size: .8rem; font-weight: 600; line-height: 1.2; cursor: pointer; white-space: nowrap; transition: border-color .15s, opacity .15s; }',
           	'.nt-btn:hover { border-color: var(--nt-accent); }',
           	'.nt-btn:disabled { opacity: .55; cursor: default; }',
           	'.nt-btn-reset { color: #dc2626; }',
-          	'.nt-theme-dot { flex: 0 0 auto; width: 12px; height: 12px; border-radius: 50%; background: var(--nt-accent); box-shadow: 0 0 0 3px var(--nt-accent-soft); }',
-          	'.nt-live { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--border-color, #ddd); border-radius: 999px; background: var(--background-color-high, #fff); color: var(--text-color-low, #777); font-size: .8rem; white-space: nowrap; }',
+          	'.nt-theme-dot { flex: 0 0 auto; width: 11px; height: 11px; border-radius: 50%; background: var(--nt-accent); box-shadow: 0 0 0 3px var(--nt-accent-soft); }',
+          	'.nt-live { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--border-color, #ddd); border-radius: 999px; background: var(--background-color-high, #fff); color: var(--text-color-low, #777); font-size: .8rem; font-weight: 600; white-space: nowrap; }',
           	'.nt-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--nt-accent); box-shadow: 0 0 0 4px var(--nt-accent-soft); }',
           	'.nt-live.offline .nt-dot { background: #ef4444; box-shadow: 0 0 0 4px rgba(239, 68, 68, .14); }',
-          	'.nt-warning { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 18px; padding: 12px 14px; border: 1px solid rgba(245, 158, 11, .45); border-radius: 10px; background: rgba(245, 158, 11, .10); color: var(--text-color, #222); font-size: .88rem; }',
+          	'.nt-warning { display: flex; gap: 10px; align-items: center; margin: 0 0 18px; padding: 11px 14px; border: 1px solid rgba(245, 158, 11, .45); border-radius: 10px; background: rgba(245, 158, 11, .10); color: var(--text-color, #222); font-size: .86rem; }',
           	'.nt-warning[hidden] { display: none !important; }',
           	'.nt-warning-icon { flex: 0 0 auto; font-weight: 700; color: #d97706; }',
-          	'.nt-grid-rate { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }',
-          	'.nt-grid-usage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }',
-          	'.nt-card { position: relative; overflow: hidden; border: 1px solid var(--border-color, #ddd); border-radius: 14px; background: var(--background-color-high, #fff); color: var(--text-color, #222); box-shadow: 0 1px 2px rgba(0,0,0,.03); }',
-          	'.nt-rate { display: flex; gap: 16px; align-items: center; padding: 20px; }',
+          	'.nt-card { position: relative; overflow: hidden; border: 1px solid var(--border-color, #ddd); border-radius: 14px; background: var(--background-color-high, #fff); color: var(--text-color, #222); box-shadow: 0 1px 3px rgba(0,0,0,.04); }',
+
+          	/* Kotak ISP, IP Publik & Latency Ping */
+          	'.nt-isp-box { margin-bottom: 16px; border-top: 3px solid var(--nt-accent); }',
+          	'.nt-isp-box.offline { border-top-color: #ef4444; }',
+          	'.nt-isp-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border-color, #eee); flex-wrap: wrap; }',
+          	'.nt-isp-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }',
+          	'.nt-isp-status { display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px; background: var(--nt-accent-soft); color: var(--nt-accent); font-size: .72rem; font-weight: 800; letter-spacing: .06em; white-space: nowrap; }',
+          	'.nt-isp-box.offline .nt-isp-status { background: rgba(239, 68, 68, .14); color: #ef4444; }',
+          	'.nt-isp-pulse { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }',
+          	'.nt-isp-name-wrap { min-width: 0; }',
+          	'.nt-isp-name { font-size: 1.05rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+          	'.nt-isp-loc { margin-top: 2px; color: var(--text-color-low, #777); font-size: .78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+          	'.nt-isp-meta-right { display: flex; align-items: center; gap: 8px; color: var(--text-color-low, #777); font-size: .75rem; }',
+          	'.nt-dns-pill { padding: 3px 9px; border-radius: 999px; background: rgba(148, 163, 184, .16); font-weight: 700; font-size: .68rem; }',
+          	'.nt-dns-pill.ok { background: var(--nt-accent-soft); color: var(--nt-accent); }',
+          	'.nt-dns-pill.bad { background: rgba(239, 68, 68, .14); color: #ef4444; }',
+          	'.nt-isp-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }',
+          	'.nt-isp-cell { padding: 14px 18px; border-right: 1px solid var(--border-color, #eee); min-width: 0; }',
+          	'.nt-isp-cell:last-child { border-right: none; }',
+          	'.nt-isp-lbl { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--text-color-low, #777); font-size: .72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }',
+          	'.nt-eye-btn { border: none; background: transparent; color: var(--text-color-low, #777); cursor: pointer; padding: 0 4px; font-size: .78rem; font-weight: 700; }',
+          	'.nt-eye-btn:hover { color: var(--nt-accent); }',
+          	'.nt-isp-val { margin-top: 4px; font-size: 1.25rem; font-weight: 700; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+          	'.nt-isp-val.mono { font-family: monospace; font-size: 1.15rem; }',
+          	'.nt-isp-sub { margin-top: 3px; color: var(--text-color-low, #777); font-size: .74rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+          	'.nt-ping-good { color: #16a34a; }',
+          	'.nt-ping-warn { color: #d97706; }',
+          	'.nt-ping-bad { color: #dc2626; }',
+
+          	/* Kartu Kecepatan & Kuota */
+          	'.nt-grid-rate { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }',
+          	'.nt-grid-usage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }',
+          	'.nt-rate { display: flex; gap: 16px; align-items: center; padding: 18px 20px; }',
           	'.nt-rate::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; background: currentColor; opacity: .85; }',
           	'.nt-rate.down { color: var(--nt-rx); }',
           	'.nt-rate.up { color: var(--nt-tx); }',
-          	'.nt-rate-icon { display: grid; place-items: center; flex: 0 0 auto; width: 52px; height: 52px; border-radius: 14px; background: currentColor; color: #fff; font-size: 1.7rem; font-weight: 700; line-height: 1; }',
-          	'.nt-rate-body { min-width: 0; }',
-          	'.nt-rate-label { color: var(--text-color-low, #777); font-size: .8rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }',
-          	'.nt-rate-value { margin-top: 2px; color: var(--text-color, #222); font-size: clamp(1.65rem, 3.4vw, 2.35rem); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; white-space: nowrap; }',
-          	'.nt-rate-foot { margin-top: 4px; color: var(--text-color-low, #777); font-size: .78rem; }',
-          	'.nt-usage { padding: 16px 18px; }',
-          	'.nt-usage-label { color: var(--text-color-low, #777); font-size: .78rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }',
+          	'.nt-rate-icon { display: grid; place-items: center; flex: 0 0 auto; width: 50px; height: 50px; border-radius: 14px; background: currentColor; color: #fff; font-size: 1.65rem; font-weight: 700; line-height: 1; }',
+          	'.nt-rate-body { min-width: 0; flex: 1 1 auto; }',
+          	'.nt-rate-label { color: var(--text-color-low, #777); font-size: .78rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }',
+          	'.nt-rate-value { margin-top: 2px; color: var(--text-color, #222); font-size: clamp(1.6rem, 3.2vw, 2.25rem); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; white-space: nowrap; }',
+          	'.nt-rate-foot { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 5px; color: var(--text-color-low, #777); font-size: .76rem; }',
+          	'.nt-rate-foot b { color: var(--text-color, #222); font-weight: 600; }',
+          	'.nt-usage { padding: 15px 18px; }',
+          	'.nt-usage-label { color: var(--text-color-low, #777); font-size: .76rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }',
           	'.nt-usage-value { margin-top: 4px; font-size: 1.45rem; font-weight: 700; font-variant-numeric: tabular-nums; }',
-          	'.nt-usage-split { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; color: var(--text-color-low, #777); font-size: .8rem; }',
+          	'.nt-usage-split { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 7px; color: var(--text-color-low, #777); font-size: .79rem; }',
           	'.nt-usage-split b { color: var(--text-color, #222); font-weight: 600; }',
           	'.nt-usage-split .rx { color: var(--nt-rx); }',
           	'.nt-usage-split .tx { color: var(--nt-tx); }',
-          	'.nt-section { margin-top: 24px; }',
-          	'.nt-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }',
-          	'.nt-section-head h3 { margin: 0; font-size: 1.05rem; }',
+
+          	/* Section & Uplink MWAN3 */
+          	'.nt-section { margin-top: 22px; }',
+          	'.nt-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }',
+          	'.nt-section-head h3 { margin: 0; font-size: 1.02rem; font-weight: 700; }',
           	'.nt-section-note { color: var(--text-color-low, #777); font-size: .78rem; }',
-          	'.nt-uplinks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }',
-          	'.nt-uplink { padding: 14px 16px; border: 1px solid var(--border-color, #ddd); border-radius: 12px; background: var(--background-color-high, #fff); }',
-          	'.nt-uplink.active { border-color: var(--nt-accent); }',
-          	'.nt-uplink.down { opacity: .72; }',
+          	'.nt-uplinks { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 12px; }',
+          	'.nt-uplink { padding: 14px 16px; border: 1px solid var(--border-color, #ddd); border-radius: 12px; background: var(--background-color-high, #fff); min-width: 0; }',
+          	'.nt-uplink.active { border-color: var(--nt-accent); box-shadow: 0 0 0 1px var(--nt-accent-soft); }',
+          	'.nt-uplink.down { opacity: .70; }',
           	'.nt-uplink-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }',
-          	'.nt-uplink-name { font-family: monospace; font-size: 1.05rem; font-weight: 700; }',
+          	'.nt-uplink-name { font-family: monospace; font-size: 1.02rem; font-weight: 700; }',
           	'.nt-uplink-badge { padding: 3px 8px; border-radius: 999px; background: rgba(148, 163, 184, .16); color: var(--text-color-low, #777); font-size: .64rem; font-weight: 700; letter-spacing: .06em; }',
           	'.nt-uplink.active .nt-uplink-badge { background: var(--nt-accent-soft); color: var(--nt-accent); }',
-          	'.nt-uplink-state { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--text-color-low, #777); font-size: .76rem; }',
+          	'.nt-uplink-state { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--text-color-low, #777); font-size: .75rem; }',
           	'.nt-uplink-state .nt-led { position: static; flex: 0 0 auto; background: #9ca3af; box-shadow: none; }',
           	'.nt-uplink.up .nt-uplink-state .nt-led { background: var(--nt-accent); box-shadow: 0 0 0 3px var(--nt-accent-soft); }',
-          	'.nt-uplink-rows { display: grid; gap: 3px; margin-top: 10px; font-size: .75rem; }',
+          	'.nt-uplink-rows { display: grid; gap: 4px; margin-top: 10px; font-size: .75rem; }',
           	'.nt-uplink-rows div { display: flex; justify-content: space-between; gap: 10px; }',
           	'.nt-uplink-rows span { color: var(--text-color-low, #777); }',
           	'.nt-uplink-rows b { overflow: hidden; font-family: monospace; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }',
-          	'.nt-uplink-traffic { display: flex; gap: 14px; margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--border-color, #ddd); font-size: .85rem; }',
+          	'.nt-uplink-traffic { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--border-color, #ddd); font-size: .82rem; font-variant-numeric: tabular-nums; }',
           	'.nt-uplink-traffic .rx { color: var(--nt-rx); }',
           	'.nt-uplink-traffic .tx { color: var(--nt-tx); }',
           	'.nt-uplink-total { margin-top: 5px; color: var(--text-color-low, #777); font-size: .72rem; }',
-          	'.nt-sys { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }',
-          	'.nt-sys-item { padding: 12px 14px; border: 1px solid var(--border-color, #ddd); border-radius: 12px; background: var(--background-color-high, #fff); }',
-          	'.nt-sys-label { color: var(--text-color-low, #777); font-size: .68rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }',
-          	'.nt-sys-value { margin-top: 3px; font-size: 1.2rem; font-weight: 700; font-variant-numeric: tabular-nums; }',
-          	'.nt-sys-sub { margin-top: 2px; overflow: hidden; color: var(--text-color-low, #777); font-size: .7rem; text-overflow: ellipsis; white-space: nowrap; }',
-          	'.nt-ifgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }',
+
+          	/* Status 5 Port Fisik Router */
+          	'.nt-ports { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }',
+          	'.nt-port { position: relative; display: flex; flex-direction: column; align-items: center; padding: 14px 10px 12px; border: 1px solid var(--border-color, #ddd); border-radius: 12px; background: var(--background-color-high, #fff); color: var(--text-color-low, #777); text-align: center; min-width: 0; }',
+          	'.nt-port.up { border-color: var(--nt-accent); color: var(--text-color, #222); }',
+          	'.nt-port.down { opacity: .72; }',
+          	'.nt-led { position: absolute; top: 10px; right: 10px; width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }',
+          	'.nt-port.up .nt-led { background: var(--nt-accent); box-shadow: 0 0 0 3px var(--nt-accent-soft); }',
+          	'.nt-port-name { font-size: .72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }',
+          	'.nt-jack { display: block; margin: 6px 0 4px; color: #9ca3af; }',
+          	'.nt-port.up .nt-jack { color: var(--nt-accent); }',
+          	'.nt-port-speed { font-size: .82rem; font-weight: 700; }',
+          	'.nt-port-state { margin-top: 1px; color: var(--text-color-low, #777); font-size: .71rem; }',
+          	'.nt-port.up .nt-port-state { color: var(--nt-accent); }',
+          	'.nt-port-dev { max-width: 100%; margin-top: 4px; overflow: hidden; color: var(--text-color-low, #777); font-family: monospace; font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }',
+
+          	/* Interface Mini Cards */
+          	'.nt-ifgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(245px, 1fr)); gap: 12px; }',
           	'.nt-ifcard { position: relative; min-width: 0; padding: 12px 13px 11px; border: 1px solid var(--border-color, #ddd); border-top: 3px solid var(--nt-accent); border-radius: 12px; background: var(--background-color-high, #fff); }',
           	'.nt-ifcard.down { border-top-color: #9ca3af; opacity: .82; }',
           	'.nt-ifcard.placeholder { border-style: dashed; border-top-color: #9ca3af; opacity: .78; }',
           	'.nt-if-head { display: flex; align-items: center; gap: 7px; min-width: 0; }',
           	'.nt-if-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }',
           	'.nt-ifcard:not(.down):not(.placeholder) .nt-if-dot { background: var(--nt-accent); box-shadow: 0 0 0 3px var(--nt-accent-soft); }',
-          	'.nt-if-name { font-weight: 700; font-size: .92rem; white-space: nowrap; }',
+          	'.nt-if-name { font-weight: 700; font-size: .9rem; white-space: nowrap; }',
           	'.nt-if-dev { overflow: hidden; color: var(--text-color-low, #777); font-family: monospace; font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }',
           	'.nt-if-badges { display: flex; flex: 0 0 auto; gap: 4px; margin-left: auto; }',
           	'.nt-badge { padding: 2px 6px; border-radius: 999px; background: var(--nt-accent-soft); color: var(--nt-accent); font-size: .6rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }',
           	'.nt-badge.wan { background: rgba(148, 163, 184, .18); color: var(--text-color-low, #777); }',
-          	'.nt-if-rates { display: flex; gap: 14px; margin-top: 8px; font-size: .8rem; font-variant-numeric: tabular-nums; }',
+          	'.nt-if-rates { display: flex; justify-content: space-between; gap: 10px; margin-top: 8px; font-size: .8rem; font-variant-numeric: tabular-nums; }',
           	'.nt-if-rates .rx { color: var(--nt-rx); }',
           	'.nt-if-rates .tx { color: var(--nt-tx); }',
           	'.nt-if-chartwrap { position: relative; margin-top: 6px; }',
-          	'.nt-if-chart { display: block; width: 100%; height: 82px; }',
+          	'.nt-if-chart { display: block; width: 100%; height: 78px; }',
           	'.nt-if-nochart { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-color-low, #777); font-size: .68rem; pointer-events: none; }',
           	'.nt-if-nochart[hidden] { display: none !important; }',
           	'.nt-if-foot { display: flex; justify-content: space-between; gap: 8px; margin-top: 5px; color: var(--text-color-low, #777); font-size: .68rem; font-variant-numeric: tabular-nums; }',
           	'.nt-if-foot b { color: var(--text-color, #222); font-weight: 600; }',
           	'.nt-if-meta { margin-top: 3px; overflow: hidden; color: var(--text-color-low, #777); font-size: .66rem; text-overflow: ellipsis; white-space: nowrap; }',
-          	'.nt-ports { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }',
-          	'.nt-port { position: relative; display: flex; flex-direction: column; align-items: center; padding: 14px 10px 12px; border: 1px solid var(--border-color, #ddd); border-radius: 12px; background: var(--background-color-high, #fff); color: var(--text-color-low, #777); text-align: center; }',
-          	'.nt-port.up { border-color: var(--nt-accent); color: var(--text-color, #222); }',
-          	'.nt-port.down { opacity: .72; }',
-          	'.nt-led { position: absolute; top: 10px; right: 10px; width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }',
-          	'.nt-port.up .nt-led { background: var(--nt-accent); box-shadow: 0 0 0 3px var(--nt-accent-soft); }',
-          	'.nt-port-name { font-size: .72rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }',
-          	'.nt-jack { display: block; margin: 6px 0 4px; color: #9ca3af; }',
-          	'.nt-port.up .nt-jack { color: var(--nt-accent); }',
-          	'.nt-port-speed { font-size: .82rem; font-weight: 700; }',
-          	'.nt-port-state { margin-top: 1px; color: var(--text-color-low, #777); font-size: .72rem; }',
-          	'.nt-port.up .nt-port-state { color: var(--nt-accent); }',
-          	'.nt-port-dev { max-width: 100%; margin-top: 4px; overflow: hidden; color: var(--text-color-low, #777); font-family: monospace; font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }',
+
+          	/* Main Chart & Hardware System */
           	'.nt-chart-wrap { position: relative; padding: 10px 12px 6px; border: 1px solid var(--border-color, #ddd); border-radius: 12px; background: var(--background-color-high, #fff); }',
-          	'.nt-chart { display: block; width: 100%; height: 140px; }',
+          	'.nt-chart { display: block; width: 100%; height: 145px; }',
           	'.nt-chart-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-color-low, #777); font-size: .82rem; pointer-events: none; }',
           	'.nt-chart-empty[hidden] { display: none !important; }',
-          	'.nt-chart-foot { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; color: var(--text-color-low, #777); font-size: .74rem; }',
+          	'.nt-chart-foot { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; color: var(--text-color-low, #777); font-size: .74rem; flex-wrap: wrap; }',
           	'.nt-legend { display: flex; gap: 12px; color: var(--text-color-low, #777); font-size: .74rem; }',
           	'.nt-legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: currentColor; vertical-align: 1px; }',
           	'.nt-legend .rx { color: var(--nt-rx); }',
           	'.nt-legend .tx { color: var(--nt-tx); }',
-          	'.nt-footer { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border-color, #ddd); }',
-          	'.nt-footer-info { min-width: 0; color: var(--text-color-low, #777); font-size: .76rem; line-height: 1.5; }',
+          	'.nt-sys { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }',
+          	'.nt-sys-item { padding: 12px 14px; border: 1px solid var(--border-color, #ddd); border-radius: 12px; background: var(--background-color-high, #fff); min-width: 0; }',
+          	'.nt-sys-label { color: var(--text-color-low, #777); font-size: .68rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }',
+          	'.nt-sys-value { margin-top: 3px; font-size: 1.2rem; font-weight: 700; font-variant-numeric: tabular-nums; }',
+          	'.nt-sys-sub { margin-top: 2px; overflow: hidden; color: var(--text-color-low, #777); font-size: .7rem; text-overflow: ellipsis; white-space: nowrap; }',
+          	'.nt-footer { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border-color, #ddd); }',
+          	'.nt-footer-info { min-width: 0; color: var(--text-color-low, #777); font-size: .75rem; line-height: 1.5; }',
           	'.nt-footer-info div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
           	'.nt-page.offline .nt-rate, .nt-page.offline .nt-usage { opacity: .6; }',
-          	'@media (max-width: 860px) { .nt-grid-usage { grid-template-columns: repeat(2, minmax(0, 1fr)); } .nt-grid-usage .nt-usage:last-child { grid-column: 1 / -1; } .nt-sys { grid-template-columns: repeat(3, minmax(0, 1fr)); } .nt-uplinks { grid-template-columns: repeat(2, minmax(0, 1fr)); } }',
-          	'@media (max-width: 640px) { .nt-head { align-items: stretch; flex-direction: column; } .nt-actions { justify-content: flex-start; } .nt-grid-rate { grid-template-columns: 1fr; } .nt-uplinks { grid-template-columns: 1fr; } .nt-ports { grid-template-columns: repeat(2, minmax(0, 1fr)); } .nt-sys { grid-template-columns: repeat(2, minmax(0, 1fr)); } .nt-rate { padding: 16px; } .nt-rate-icon { width: 44px; height: 44px; font-size: 1.4rem; } .nt-ifgrid { grid-template-columns: 1fr; } .nt-footer-info div { white-space: normal; } }'
+
+          	'@media (max-width: 900px) { .nt-isp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .nt-isp-cell:nth-child(2) { border-right: none; } .nt-isp-cell:nth-child(1), .nt-isp-cell:nth-child(2) { border-bottom: 1px solid var(--border-color, #eee); } .nt-grid-usage { grid-template-columns: repeat(2, minmax(0, 1fr)); } .nt-grid-usage .nt-usage:last-child { grid-column: 1 / -1; } .nt-sys { grid-template-columns: repeat(3, minmax(0, 1fr)); } .nt-ports { grid-template-columns: repeat(3, minmax(0, 1fr)); } }',
+          	'@media (max-width: 640px) { .nt-head { align-items: stretch; flex-direction: column; } .nt-actions { justify-content: flex-start; } .nt-isp-grid { grid-template-columns: 1fr; } .nt-isp-cell { border-right: none; border-bottom: 1px solid var(--border-color, #eee); } .nt-isp-cell:last-child { border-bottom: none; } .nt-grid-rate { grid-template-columns: 1fr; } .nt-ports { grid-template-columns: repeat(2, minmax(0, 1fr)); } .nt-sys { grid-template-columns: repeat(2, minmax(0, 1fr)); } .nt-rate { padding: 16px; } .nt-rate-icon { width: 44px; height: 44px; font-size: 1.4rem; } .nt-ifgrid { grid-template-columns: 1fr; } .nt-footer-info div { white-space: normal; } }'
           ].join('\n');
 
           function num(v) {
@@ -1984,6 +2151,47 @@ jobs:
           		return (mbps / 1000).toFixed(mbps % 1000 ? 1 : 0) + ' Gbps';
 
           	return mbps + ' Mbps';
+          }
+
+          function fmtPing(ms) {
+          	if (ms == null || ms === '' || !isFinite(parseFloat(ms)))
+          		return '—';
+          	return parseFloat(ms).toFixed(1) + ' ms';
+          }
+
+          function pingClass(ms) {
+          	if (ms == null || !isFinite(parseFloat(ms)))
+          		return '';
+          	var v = parseFloat(ms);
+          	if (v <= 30)
+          		return 'nt-ping-good';
+          	if (v <= 70)
+          		return 'nt-ping-warn';
+          	return 'nt-ping-bad';
+          }
+
+          function pingQuality(ms) {
+          	if (ms == null || !isFinite(parseFloat(ms)))
+          		return 'Menunggu pengukuran';
+          	var v = parseFloat(ms);
+          	if (v <= 20)
+          		return 'Sangat Cepat (Gaming Ideal)';
+          	if (v <= 45)
+          		return 'Stabil & Responsif';
+          	if (v <= 85)
+          		return 'Sedang';
+          	return 'Latensi Tinggi';
+          }
+
+          function maskIp(ip, masked) {
+          	if (!ip)
+          		return '—';
+          	if (!masked)
+          		return ip;
+          	var parts = String(ip).split('.');
+          	if (parts.length === 4)
+          		return parts[0] + '.' + parts[1] + '.•••.•••';
+          	return '••••••••••••';
           }
 
           function fmtTime(epoch) {
@@ -2049,9 +2257,23 @@ jobs:
           	try {
           		window.localStorage.setItem(THEME_KEY, id);
           	}
-          	catch (e) {
-          		/* private mode: theme still works for this session */
+          	catch (e) {}
+          }
+
+          function loadMask() {
+          	try {
+          		return window.localStorage.getItem(MASK_KEY) === '1';
           	}
+          	catch (e) {
+          		return false;
+          	}
+          }
+
+          function saveMask(v) {
+          	try {
+          		window.localStorage.setItem(MASK_KEY, v ? '1' : '0');
+          	}
+          	catch (e) {}
           }
 
           function el(tag, attrs, children) {
@@ -2084,8 +2306,8 @@ jobs:
           function makeJack() {
           	return svg('svg', {
           		'viewBox': '0 0 64 48',
-          		'width': '58',
-          		'height': '44',
+          		'width': '54',
+          		'height': '40',
           		'class': 'nt-jack',
           		'aria-hidden': 'true'
           	}, [
@@ -2104,7 +2326,7 @@ jobs:
 
           	return el('div', { 'class': 'nt-port ' + (up ? 'up' : 'down') }, [
           		el('span', { 'class': 'nt-led' }),
-          		el('div', { 'class': 'nt-port-name' }, (port && port.label) || 'LAN'),
+          		el('div', { 'class': 'nt-port-name' }, (port && port.label) || 'PORT'),
           		makeJack(),
           		el('div', { 'class': 'nt-port-speed' }, up ? fmtSpeed(port.speed) : '—'),
           		el('div', { 'class': 'nt-port-state' }, up ? 'Terhubung' : 'Tidak terhubung'),
@@ -2121,10 +2343,11 @@ jobs:
           	var addr = String(u.address || '').split('/')[0];
           	var gw = String(u.gateway || '');
           	var metric = num(u.metric);
-          	var badge = !up ? 'OFF' : (active ? 'AKTIF' : 'CADANGAN');
+          	var badge = !up ? 'OFF' : (active ? 'ONLINE • AKTIF' : 'ONLINE • CADANGAN');
           	var state = up
           		? 'Terhubung' + (speed ? ' • ' + fmtSpeed(speed) : '')
           		: 'Tidak terhubung';
+          	var pCls = pingClass(u.ping);
 
           	return el('div', { 'class': 'nt-uplink ' + (up ? 'up' : 'down') + (active ? ' active' : '') }, [
           		el('div', { 'class': 'nt-uplink-head' }, [
@@ -2136,7 +2359,8 @@ jobs:
           			el('span', {}, state)
           		]),
           		el('div', { 'class': 'nt-uplink-rows' }, [
-          			el('div', {}, [ el('span', {}, 'IP'), el('b', {}, addr || '—') ]),
+          			el('div', {}, [ el('span', {}, 'Ping Jalur'), el('b', { 'class': pCls }, up ? fmtPing(u.ping) : '—') ]),
+          			el('div', {}, [ el('span', {}, 'IP Lokal'), el('b', {}, addr || '—') ]),
           			el('div', {}, [ el('span', {}, 'Gateway'), el('b', {}, gw || '—') ]),
           			el('div', {}, [ el('span', {}, 'Metric'), el('b', {}, (metric > 0 && metric < 9999) ? String(metric) : '—') ])
           		]),
@@ -2242,15 +2466,24 @@ jobs:
           		this.ifCards = {};
           		this.nodes = {};
           		this.theme = themeById(loadTheme());
+          		this.maskIp = loadMask();
+          		this.lastIspData = null;
 
           		var root = el('div', { 'class': 'nt-page' }, [
           			el('style', {}, CSS),
           			el('div', { 'class': 'nt-head' }, [
           				el('div', {}, [
           					el('h2', { 'class': 'nt-title' }, 'Traffic Monitor'),
-          					el('p', { 'class': 'nt-sub' }, 'Traffic real-time Port LAN (WAN), br-lan, Multi-WAN, dan USB. Grafik tersimpan permanen.')
+          					el('p', { 'class': 'nt-sub' }, 'Monitoring Real-Time ISP, Latency Ping, Multi-WAN & Interface ZTE E8820S.')
           				]),
           				el('div', { 'class': 'nt-actions' }, [
+          					el('button', {
+          						'type': 'button',
+          						'class': 'nt-btn',
+          						'data-k': 'probe',
+          						'title': 'Ukur ulang ping & deteksi ISP sekarang',
+          						'click': L.bind(this.onProbe, this)
+          					}, 'Tes Ping'),
           					el('button', {
           						'type': 'button',
           						'class': 'nt-btn nt-btn-theme',
@@ -2277,13 +2510,68 @@ jobs:
           				el('span', { 'class': 'nt-warning-icon' }, '!'),
           				el('span', { 'data-k': 'warningText' }, '')
           			]),
+
+          			/* Kotak Informasi ISP, IP Publik & Latency Ping */
+          			el('div', { 'class': 'nt-card nt-isp-box', 'data-k': 'ispBox' }, [
+          				el('div', { 'class': 'nt-isp-top' }, [
+          					el('div', { 'class': 'nt-isp-brand' }, [
+          						el('span', { 'class': 'nt-isp-status' }, [
+          							el('span', { 'class': 'nt-isp-pulse' }),
+          							el('span', { 'data-k': 'ispOnlineText' }, 'MENGECEK…')
+          						]),
+          						el('div', { 'class': 'nt-isp-name-wrap' }, [
+          							el('div', { 'class': 'nt-isp-name', 'data-k': 'ispName' }, 'Mendeteksi Provider ISP…'),
+          							el('div', { 'class': 'nt-isp-loc', 'data-k': 'ispLoc' }, 'Menunggu koneksi internet aktif')
+          						])
+          					]),
+          					el('div', { 'class': 'nt-isp-meta-right' }, [
+          						el('span', { 'class': 'nt-dns-pill', 'data-k': 'dnsBadge' }, 'DNS: —'),
+          						el('span', { 'data-k': 'ispChecked' }, '—')
+          					])
+          				]),
+          				el('div', { 'class': 'nt-isp-grid' }, [
+          					el('div', { 'class': 'nt-isp-cell' }, [
+          						el('div', { 'class': 'nt-isp-lbl' }, [
+          							el('span', {}, 'IP Publik ISP'),
+          							el('button', {
+          								'type': 'button',
+          								'class': 'nt-eye-btn',
+          								'data-k': 'toggleIp',
+          								'title': 'Sensor / Tampilkan IP Publik',
+          								'click': L.bind(this.onToggleIp, this)
+          							}, this.maskIp ? 'Tampilkan' : 'Sensor')
+          						]),
+          						el('div', { 'class': 'nt-isp-val mono', 'data-k': 'ispIp' }, '—'),
+          						el('div', { 'class': 'nt-isp-sub', 'data-k': 'ispAsn' }, 'ASN: —')
+          					]),
+          					el('div', { 'class': 'nt-isp-cell' }, [
+          						el('div', { 'class': 'nt-isp-lbl' }, 'Ping IX / Cloudflare (1.1.1.1)'),
+          						el('div', { 'class': 'nt-isp-val', 'data-k': 'pingCf' }, '—'),
+          						el('div', { 'class': 'nt-isp-sub', 'data-k': 'pingCfSub' }, 'Menunggu pengukuran')
+          					]),
+          					el('div', { 'class': 'nt-isp-cell' }, [
+          						el('div', { 'class': 'nt-isp-lbl' }, 'Ping Google (8.8.8.8)'),
+          						el('div', { 'class': 'nt-isp-val', 'data-k': 'pingGg' }, '—'),
+          						el('div', { 'class': 'nt-isp-sub', 'data-k': 'pingGgSub' }, 'Jalur Global / DNS')
+          					]),
+          					el('div', { 'class': 'nt-isp-cell' }, [
+          						el('div', { 'class': 'nt-isp-lbl' }, 'Jitter & Packet Loss'),
+          						el('div', { 'class': 'nt-isp-val', 'data-k': 'jitterVal' }, '—'),
+          						el('div', { 'class': 'nt-isp-sub', 'data-k': 'lossSub' }, 'Packet Loss: —')
+          					])
+          				])
+          			]),
+
           			el('div', { 'class': 'nt-grid-rate' }, [
           				el('div', { 'class': 'nt-card nt-rate down' }, [
           					el('div', { 'class': 'nt-rate-icon' }, '↓'),
           					el('div', { 'class': 'nt-rate-body' }, [
           						el('div', { 'class': 'nt-rate-label' }, 'Download'),
           						el('div', { 'class': 'nt-rate-value', 'data-k': 'rxRate' }, '0 bps'),
-          						el('div', { 'class': 'nt-rate-foot' }, [ 'Total ', el('span', { 'data-k': 'rxTotal' }, '0 B') ])
+          						el('div', { 'class': 'nt-rate-foot' }, [
+          							el('span', {}, [ 'Total ', el('b', { 'data-k': 'rxTotal' }, '0 B') ]),
+          							el('span', {}, [ '• Puncak ', el('b', { 'data-k': 'rxPeak' }, '0 bps') ])
+          						])
           					])
           				]),
           				el('div', { 'class': 'nt-card nt-rate up' }, [
@@ -2291,7 +2579,10 @@ jobs:
           					el('div', { 'class': 'nt-rate-body' }, [
           						el('div', { 'class': 'nt-rate-label' }, 'Upload'),
           						el('div', { 'class': 'nt-rate-value', 'data-k': 'txRate' }, '0 bps'),
-          						el('div', { 'class': 'nt-rate-foot' }, [ 'Total ', el('span', { 'data-k': 'txTotal' }, '0 B') ])
+          						el('div', { 'class': 'nt-rate-foot' }, [
+          							el('span', {}, [ 'Total ', el('b', { 'data-k': 'txTotal' }, '0 B') ]),
+          							el('span', {}, [ '• Puncak ', el('b', { 'data-k': 'txPeak' }, '0 bps') ])
+          						])
           					])
           				])
           			]),
@@ -2309,7 +2600,7 @@ jobs:
           			]),
           			el('div', { 'class': 'nt-section' }, [
           				el('div', { 'class': 'nt-section-head' }, [
-          					el('h3', {}, 'Status Port LAN'),
+          					el('h3', {}, 'Status Port Fisik Router'),
           					el('span', { 'class': 'nt-section-note', 'data-k': 'portNote' }, '—')
           				]),
           				el('div', { 'class': 'nt-ports', 'data-k': 'ports' })
@@ -2358,10 +2649,27 @@ jobs:
           		this.nodes.liveText = root.querySelector('[data-k="liveText"]');
           		this.nodes.warning = root.querySelector('[data-k="warning"]');
           		this.nodes.warningText = root.querySelector('[data-k="warningText"]');
+          		this.nodes.ispBox = root.querySelector('[data-k="ispBox"]');
+          		this.nodes.ispOnlineText = root.querySelector('[data-k="ispOnlineText"]');
+          		this.nodes.ispName = root.querySelector('[data-k="ispName"]');
+          		this.nodes.ispLoc = root.querySelector('[data-k="ispLoc"]');
+          		this.nodes.dnsBadge = root.querySelector('[data-k="dnsBadge"]');
+          		this.nodes.ispChecked = root.querySelector('[data-k="ispChecked"]');
+          		this.nodes.ispIp = root.querySelector('[data-k="ispIp"]');
+          		this.nodes.ispAsn = root.querySelector('[data-k="ispAsn"]');
+          		this.nodes.pingCf = root.querySelector('[data-k="pingCf"]');
+          		this.nodes.pingCfSub = root.querySelector('[data-k="pingCfSub"]');
+          		this.nodes.pingGg = root.querySelector('[data-k="pingGg"]');
+          		this.nodes.pingGgSub = root.querySelector('[data-k="pingGgSub"]');
+          		this.nodes.jitterVal = root.querySelector('[data-k="jitterVal"]');
+          		this.nodes.lossSub = root.querySelector('[data-k="lossSub"]');
+          		this.nodes.toggleIp = root.querySelector('[data-k="toggleIp"]');
           		this.nodes.rxRate = root.querySelector('[data-k="rxRate"]');
           		this.nodes.txRate = root.querySelector('[data-k="txRate"]');
           		this.nodes.rxTotal = root.querySelector('[data-k="rxTotal"]');
           		this.nodes.txTotal = root.querySelector('[data-k="txTotal"]');
+          		this.nodes.rxPeak = root.querySelector('[data-k="rxPeak"]');
+          		this.nodes.txPeak = root.querySelector('[data-k="txPeak"]');
           		this.nodes.dayTotal = root.querySelector('[data-k="dayTotal"]');
           		this.nodes.dayRx = root.querySelector('[data-k="dayRx"]');
           		this.nodes.dayTx = root.querySelector('[data-k="dayTx"]');
@@ -2384,6 +2692,7 @@ jobs:
           		this.nodes.wanInfo = root.querySelector('[data-k="wanInfo"]');
           		this.nodes.saveInfo = root.querySelector('[data-k="saveInfo"]');
           		this.nodes.reset = root.querySelector('[data-k="reset"]');
+          		this.nodes.probe = root.querySelector('[data-k="probe"]');
           		this.nodes.theme = root.querySelector('[data-k="theme"]');
           		this.nodes.themeText = root.querySelector('[data-k="themeText"]');
 
@@ -2426,6 +2735,69 @@ jobs:
           		});
           	},
 
+          	updateIspBox: function(isp) {
+          		this.lastIspData = isp;
+
+          		if (!isp) {
+          			this.nodes.ispBox.classList.add('offline');
+          			this.nodes.ispOnlineText.textContent = 'MENGECEK…';
+          			this.nodes.ispName.textContent = 'Mendeteksi Provider ISP…';
+          			this.nodes.ispLoc.textContent = 'Menunggu hasil pengukuran koneksi';
+          			this.nodes.dnsBadge.textContent = 'DNS: —';
+          			this.nodes.dnsBadge.className = 'nt-dns-pill';
+          			this.nodes.ispChecked.textContent = '—';
+          			this.nodes.ispIp.textContent = '—';
+          			this.nodes.ispAsn.textContent = 'ASN: —';
+          			this.nodes.pingCf.textContent = '—';
+          			this.nodes.pingCf.className = 'nt-isp-val';
+          			this.nodes.pingCfSub.textContent = 'Menunggu pengukuran';
+          			this.nodes.pingGg.textContent = '—';
+          			this.nodes.pingGg.className = 'nt-isp-val';
+          			this.nodes.jitterVal.textContent = '—';
+          			this.nodes.lossSub.textContent = 'Packet Loss: —';
+          			return;
+          		}
+
+          		var online = isp.online === true;
+          		this.nodes.ispBox.classList.toggle('offline', !online);
+          		this.nodes.ispOnlineText.textContent = online ? 'ONLINE' : 'OFFLINE';
+
+          		if (online) {
+          			this.nodes.ispName.textContent = isp.isp || 'Internet Terhubung (ISP Tidak Diketahui)';
+          			var locParts = [];
+          			if (isp.city) locParts.push(isp.city);
+          			if (isp.country) locParts.push(isp.country);
+          			this.nodes.ispLoc.textContent = locParts.length
+          				? 'Lokasi Server: ' + locParts.join(', ')
+          				: 'Koneksi Internet Aktif';
+          		}
+          		else {
+          			this.nodes.ispName.textContent = 'Tidak Ada Koneksi Internet';
+          			this.nodes.ispLoc.textContent = 'Periksa kabel WAN1–WAN4 atau modem USB/WWAN';
+          		}
+
+          		var dnsOk = isp.dns_ok === true;
+          		this.nodes.dnsBadge.textContent = dnsOk ? 'SmartDNS: AKTIF' : 'DNS: TERGANGGU';
+          		this.nodes.dnsBadge.className = 'nt-dns-pill ' + (dnsOk ? 'ok' : 'bad');
+          		this.nodes.ispChecked.textContent = num(isp.checked_at) ? 'Cek ' + fmtTime(isp.checked_at) : '—';
+
+          		this.nodes.ispIp.textContent = maskIp(isp.public_ip, this.maskIp);
+          		this.nodes.ispAsn.textContent = isp.asn ? 'ASN: ' + isp.asn : 'IPv4 Publik ISP';
+
+          		this.nodes.pingCf.textContent = fmtPing(isp.ping_cf);
+          		this.nodes.pingCf.className = 'nt-isp-val ' + pingClass(isp.ping_cf);
+          		this.nodes.pingCfSub.textContent = pingQuality(isp.ping_cf);
+
+          		this.nodes.pingGg.textContent = fmtPing(isp.ping_gg);
+          		this.nodes.pingGg.className = 'nt-isp-val ' + pingClass(isp.ping_gg);
+          		this.nodes.pingGgSub.textContent = online ? 'Jalur Global / DNS' : 'Tidak terhubung';
+
+          		var loss = num(isp.loss);
+          		this.nodes.jitterVal.textContent = fmtPing(isp.jitter);
+          		this.nodes.jitterVal.className = 'nt-isp-val ' + (isp.jitter != null && num(isp.jitter) <= 10 ? 'nt-ping-good' : (isp.jitter != null ? 'nt-ping-warn' : ''));
+          		this.nodes.lossSub.textContent = 'Packet Loss: ' + loss + '%' + (loss === 0 && online ? ' (Bersih)' : '');
+          	},
+
           	update: function(status) {
           		var self = this;
           		var s = status || {};
@@ -2434,10 +2806,23 @@ jobs:
           		var monthRx = num(s.month_rx), monthTx = num(s.month_tx);
           		var allRx = num(s.rx_total), allTx = num(s.tx_total);
 
+          		this.updateIspBox(s.isp || null);
+
+          		this.history = Array.isArray(s.history) ? s.history : [];
+          		var peakRx = num(s.rx_rate), peakTx = num(s.tx_rate);
+          		this.history.forEach(function(pair) {
+          			if (Array.isArray(pair)) {
+          				peakRx = Math.max(peakRx, num(pair[0]));
+          				peakTx = Math.max(peakTx, num(pair[1]));
+          			}
+          		});
+
           		this.nodes.rxRate.textContent = fmtRate(s.rx_rate);
           		this.nodes.txRate.textContent = fmtRate(s.tx_rate);
           		this.nodes.rxTotal.textContent = fmtData(allRx);
           		this.nodes.txTotal.textContent = fmtData(allTx);
+          		this.nodes.rxPeak.textContent = fmtRate(peakRx);
+          		this.nodes.txPeak.textContent = fmtRate(peakTx);
 
           		this.nodes.dayTotal.textContent = fmtData(dayRx + dayTx);
           		this.nodes.dayRx.textContent = fmtData(dayRx);
@@ -2454,7 +2839,7 @@ jobs:
           		var upCount = ports.filter(function(p) { return p && p.up === true; }).length;
           		this.nodes.portNote.textContent = ports.length
           			? upCount + '/' + ports.length + ' port terhubung'
-          			: 'Port LAN tidak terdeteksi';
+          			: 'Port tidak terdeteksi';
 
           		var sig = JSON.stringify(ports);
           		if (sig !== this.lastPorts) {
@@ -2465,7 +2850,7 @@ jobs:
           				ports.forEach(function(p) { self.nodes.ports.appendChild(portCard(p)); }, this);
           			}
           			else {
-          				this.nodes.ports.appendChild(el('div', { 'class': 'nt-section-note' }, 'Tidak ada port LAN yang bisa dibaca.'));
+          				this.nodes.ports.appendChild(el('div', { 'class': 'nt-section-note' }, 'Tidak ada port yang bisa dibaca.'));
           			}
           		}
 
@@ -2496,7 +2881,7 @@ jobs:
           		});
 
           		this.nodes.uplinkNote.textContent = uplinks.length
-          			? uplinks.length + ' uplink • aktif: ' + (activeNames.join(', ') || '—')
+          			? uplinks.length + ' jalur • aktif: ' + (activeNames.join(', ') || '—')
           			: '—';
 
           		this.updateIfaces(s);
@@ -2513,7 +2898,6 @@ jobs:
           		this.nodes.liveText.textContent = 'Monitor aktif';
           		this.root.classList.remove('offline');
 
-          		this.history = Array.isArray(s.history) ? s.history : [];
           		this.drawGraph(this.history);
 
           		var sys = s.system || {};
@@ -2549,30 +2933,6 @@ jobs:
 
           		if (!ifaces) {
           			ifaces = [];
-          			var seen = {};
-
-          			(Array.isArray(status.ports) ? status.ports : []).forEach(function(p) {
-          				if (!p || !p.device || seen[p.device])
-          					return;
-          				seen[p.device] = true;
-          				ifaces.push({
-          					device: p.device, label: p.label, kind: 'lan', up: p.up === true,
-          					speed: p.speed, duplex: p.duplex,
-          					rx_rate: 0, tx_rate: 0, rx_total: 0, tx_total: 0, history: []
-          				});
-          			});
-
-          			(Array.isArray(status.uplinks) ? status.uplinks : []).forEach(function(u) {
-          				if (!u || !u.device || seen[u.device])
-          					return;
-          				seen[u.device] = true;
-          				ifaces.push({
-          					device: u.device, label: u.device, kind: 'wan', wan: true, up: u.up === true,
-          					speed: u.speed, duplex: u.duplex,
-          					rx_rate: u.rx_rate, tx_rate: u.tx_rate,
-          					rx_total: u.rx_total, tx_total: u.tx_total, history: []
-          				});
-          			});
           		}
 
           		ifaces = ifaces.filter(function(item) { return item && item.device; });
@@ -2671,7 +3031,32 @@ jobs:
           			card.empty.hidden = card.history.length >= 2;
           		}
 
-          		this.drawSeries(card.chart, card.history, { height: 82, compact: true });
+          		this.drawSeries(card.chart, card.history, { height: 78, compact: true });
+          	},
+
+          	onToggleIp: function() {
+          		this.maskIp = !this.maskIp;
+          		saveMask(this.maskIp);
+          		this.nodes.toggleIp.textContent = this.maskIp ? 'Tampilkan' : 'Sensor';
+          		if (this.lastIspData)
+          			this.nodes.ispIp.textContent = maskIp(this.lastIspData.public_ip, this.maskIp);
+          	},
+
+          	onProbe: function() {
+          		var self = this;
+          		this.nodes.probe.disabled = true;
+          		this.nodes.probe.textContent = 'Mengukur…';
+
+          		return callProbe().then(function() {
+          			return new Promise(function(resolve) {
+          				window.setTimeout(resolve, 2200);
+          			}).then(function() {
+          				return self.refresh();
+          			});
+          		}).catch(function() {}).then(function() {
+          			self.nodes.probe.disabled = false;
+          			self.nodes.probe.textContent = 'Tes Ping';
+          		});
           	},
 
           	setTheme: function(id, redraw) {
@@ -2716,7 +3101,7 @@ jobs:
 
           		Object.keys(this.ifCards).forEach(function(key) {
           			var card = self.ifCards[key];
-          			self.drawSeries(card.chart, card.history, { height: 82, compact: true });
+          			self.drawSeries(card.chart, card.history, { height: 78, compact: true });
           		});
           	},
 
@@ -2724,7 +3109,7 @@ jobs:
           		var msg = '';
 
           		if (status && status.wan_detected === false)
-          			msg = 'Interface WAN belum terdeteksi. Pastikan internet aktif, atau isi option interfaces di /etc/config/nettraffic.';
+          			msg = 'Interface WAN belum terdeteksi. Hubungkan sumber internet ke LAN 1–4 atau USB/Modem.';
 
           		this.nodes.warning.hidden = !msg;
           		this.nodes.warningText.textContent = msg;
@@ -2746,7 +3131,7 @@ jobs:
           			return;
 
           		history = Array.isArray(history) ? history : [];
-          		this.drawSeries(canvas, history, { height: 140 });
+          		this.drawSeries(canvas, history, { height: 145 });
 
           		if (this.nodes.chartEmpty)
           			this.nodes.chartEmpty.hidden = history.length >= 2;
@@ -2761,12 +3146,12 @@ jobs:
 
           		var theme = this.theme || THEMES[0];
           		var cssW = canvas.clientWidth || (canvas.parentNode && canvas.parentNode.clientWidth) || opts.width || 240;
-          		var cssH = canvas.clientHeight || opts.height || 140;
+          		var cssH = canvas.clientHeight || opts.height || 145;
 
           		if (cssW < 2)
           			cssW = opts.width || 240;
           		if (cssH < 2)
-          			cssH = opts.height || 140;
+          			cssH = opts.height || 145;
 
           		var dpr = window.devicePixelRatio || 1;
 
