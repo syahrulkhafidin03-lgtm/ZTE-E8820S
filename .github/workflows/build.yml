@@ -1287,17 +1287,14 @@ jobs:
           }
 
           check_dns_health() {
-          	# Uji resolver lokal (dnsmasq 127.0.0.1 & SmartDNS 127.0.0.1#6053) dengan -type=a + retry agar bebas false alarm
-          	if timeout 3 nslookup -type=a cloudflare.com 127.0.0.1 >/dev/null 2>&1; then
+          	# Uji resolver lokal (dnsmasq -> SmartDNS) & system getaddrinfo tanpa flag nslookup khusus
+          	if timeout 4 nslookup cloudflare.com 127.0.0.1 >/dev/null 2>&1; then
           		return 0
           	fi
-          	if timeout 3 nslookup -type=a google.com 127.0.0.1 >/dev/null 2>&1; then
+          	if timeout 4 nslookup google.com >/dev/null 2>&1; then
           		return 0
           	fi
-          	if timeout 3 nslookup -type=a -port=6053 cloudflare.com 127.0.0.1 >/dev/null 2>&1; then
-          		return 0
-          	fi
-          	if timeout 3 nslookup -type=a cloudflare.com 127.0.0.1#6053 >/dev/null 2>&1; then
+          	if ping -c 1 -W 2 one.one.one.one >/dev/null 2>&1; then
           		return 0
           	fi
           	return 1
@@ -1328,7 +1325,7 @@ jobs:
           	) &
 
           	(
-          		ping -c 2 -W 1 8.8.8.8 2>/dev/null > "$_pdir/gg.out" || true
+          		ping -c 3 -W 2 8.8.8.8 2>/dev/null > "$_pdir/gg.out" || true
           	) &
 
           	(
