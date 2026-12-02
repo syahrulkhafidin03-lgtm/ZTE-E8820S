@@ -72,7 +72,7 @@ jobs:
           mk_path = "target/linux/ramips/image/mt7621.mk"
           with open(mk_path, "r", encoding="utf-8") as f:
               content = f.read()
-          content = re.sub(r"\ndefine Device/zte_e8820s\b.*?TARGET_DEVICES \+= zte_e8820s\s*", "\n", content, flags=re.DOTALL)
+          content = re.sub(r"(?:^|\n)define Device/zte_e8820s\b.*?TARGET_DEVICES \+= zte_e8820s[ \t]*\n?", "\n", content, flags=re.DOTALL)
           with open("../patch/zte.txt", "r", encoding="utf-8") as f:
               zte_patch = f.read()
           with open(mk_path, "w", encoding="utf-8") as f:
@@ -103,7 +103,6 @@ jobs:
           net.ipv4.tcp_no_metrics_save=1
           net.ipv4.tcp_notsent_lowat=16384
           net.ipv4.tcp_autocorking=0
-          net.ipv4.tcp_low_latency=1
           net.ipv4.tcp_tw_reuse=1
           net.ipv4.tcp_fin_timeout=15
           net.ipv4.tcp_keepalive_time=120
@@ -190,9 +189,11 @@ jobs:
           sync
           echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
 
-          # 2. Bersihkan seluruh file log sementara & arsip log
-          rm -rf /tmp/log/* /var/log/* 2>/dev/null || true
-          find /tmp -maxdepth 2 -type f \( -name "*.log" -o -name "*.old" -o -name "*.gz" \) -delete 2>/dev/null || true
+          # 2. Kosongkan log aktif tanpa memutus file descriptor daemon & hapus arsip log lama
+          for f in /tmp/*.log /tmp/log/*.log /var/log/*.log; do
+              [ -f "$f" ] && : > "$f" 2>/dev/null || true
+          done
+          find /tmp -maxdepth 2 -type f \( -name "*.old" -o -name "*.gz" \) -delete 2>/dev/null || true
 
           # 3. Bersihkan cache paket apk/opkg & sisa file installer
           rm -rf /tmp/opkg-lists/* /var/cache/apk/* /tmp/*.apk /tmp/*.ipk 2>/dev/null || true
@@ -218,16 +219,16 @@ jobs:
           # --- 1. SET PASSWORD ROOT LUCI (root / indonesiaraya) ---
           printf 'indonesiaraya\nindonesiaraya\n' | passwd root >/dev/null 2>&1 || true
 
-          # --- 2. MULTI-CORE CPU PACKET STEERING, IRQBALANCE & TUNING SERVICE ---
+          # --- 2. MULTI-CORE CPU PACKET STEERING & STATIC IRQ TUNING (TANPA BENTROK IRQBALANCE) ---
           uci set network.globals=globals
           uci set network.globals.packet_steering='1'
           uci set network.globals.packet_steering_all='1'
 
           if uci -q get irqbalance.irqbalance >/dev/null; then
-              uci set irqbalance.irqbalance.enabled='1'
+              uci set irqbalance.irqbalance.enabled='0'
               uci commit irqbalance
           fi
-
+          /etc/init.d/irqbalance disable 2>/dev/null || true
           /etc/init.d/cpu-net-tuning enable 2>/dev/null || true
 
           # --- 3. TOPOLOGI NETWORK: PORT WAN FISIK KE BR-LAN, LAN1-LAN4 JADI WAN ---
@@ -362,6 +363,7 @@ jobs:
           	option last_resort 'unreachable'
 
           config rule 'gaming_udp_sticky'
+          	option family 'ipv4'
           	option proto 'udp'
           	option dest_port '5000-5221,7000-9010,10000-20000,30000-30300'
           	option sticky '1'
@@ -369,6 +371,7 @@ jobs:
           	option use_policy 'balanced'
 
           config rule 'https_sticky'
+          	option family 'ipv4'
           	option dest_port '443'
           	option proto 'tcp'
           	option sticky '1'
@@ -376,6 +379,7 @@ jobs:
           	option use_policy 'balanced'
 
           config rule 'default_rule_v4'
+          	option family 'ipv4'
           	option dest_ip '0.0.0.0/0'
           	option use_policy 'balanced'
           MWAN_POL_EOF
@@ -1178,12 +1182,12 @@ jobs:
 
           	_now="$(date +%s)"
 
-          	# 1. Ukur Ping IX/Cloudflare (1.1.1.1), Jitter & Packet Loss
+          	# 1. Ukur Ping IX/Cloudflare (1.1.1.1), Jitter & Packet Loss (BusyBox ping compatible)
           	_ping_cf="null"
           	_jitter="null"
           	_loss="100"
           	_online="false"
-          	_pout="$(ping -c 3 -W 1 -i 0.2 1.1.1.1 2>/dev/null || true)"
+          	_pout="$(ping -c 3 -W 1 1.1.1.1 2>/dev/null || true)"
           	if [ -n "$_pout" ]; then
           		_pl="$(printf '%s\n' "$_pout" | awk -F',' '/packet loss/ { gsub(/[^0-9]/, "", $3); print $3; exit }')"
           		is_uint "$_pl" && _loss="$_pl"
@@ -1207,7 +1211,7 @@ jobs:
 
           	# 2. Ukur Ping Sekunder Google (8.8.8.8)
           	_ping_gg="null"
-          	_pout2="$(ping -c 2 -W 1 -i 0.2 8.8.8.8 2>/dev/null || true)"
+          	_pout2="$(ping -c 2 -W 1 8.8.8.8 2>/dev/null || true)"
           	if [ -n "$_pout2" ]; then
           		_rtt2="$(printf '%s\n' "$_pout2" | awk -F'=' '/round-trip|rtt/ {
           			gsub(/^[ \t]+| ms.*$/, "", $2)
@@ -1229,7 +1233,7 @@ jobs:
           		read -r _c < "$SYS_NET/$_d/carrier" 2>/dev/null || true
           		read -r _o < "$SYS_NET/$_d/operstate" 2>/dev/null || true
           		if [ "$_c" = "1" ] || [ "$_o" = "up" ]; then
-          			_wp="$(ping -I "$_d" -c 2 -W 1 -i 0.2 1.1.1.1 2>/dev/null | awk -F'=' '/round-trip|rtt/ {
+          			_wp="$(ping -I "$_d" -c 2 -W 1 1.1.1.1 2>/dev/null | awk -F'=' '/round-trip|rtt/ {
           				gsub(/^[ \t]+| ms.*$/, "", $2)
           				split($2, a, "/")
           				if (a[2] != "") printf "%.1f", a[2]
@@ -1242,9 +1246,9 @@ jobs:
           	done
           	mv -f "$_wptmp" "$WANPING_FILE"
 
-          	# 4. Cek Status DNS Resolver (SmartDNS / Dnsmasq)
+          	# 4. Cek Status DNS Resolver (SmartDNS / Dnsmasq - BusyBox timeout compatible)
           	_dns_ok="false"
-          	if nslookup -timeout=2 cloudflare.com 127.0.0.1 >/dev/null 2>&1; then
+          	if timeout 2 nslookup cloudflare.com 127.0.0.1 >/dev/null 2>&1; then
           		_dns_ok="true"
           	fi
 
@@ -2710,7 +2714,8 @@ jobs:
           			this.showOffline(status && status.error);
           		}
 
-          		poll.add(L.bind(this.refresh, this), 2);
+          		this._pollFn = L.bind(this.refresh, this);
+          		poll.add(this._pollFn, 2);
 
           		this._mountTimer = window.setTimeout(function() {
           			self.redrawAll();
@@ -3049,7 +3054,7 @@ jobs:
 
           		return callProbe().then(function() {
           			return new Promise(function(resolve) {
-          				window.setTimeout(resolve, 2200);
+          				window.setTimeout(resolve, 3500);
           			}).then(function() {
           				return self.refresh();
           			});
@@ -3278,6 +3283,8 @@ jobs:
           	},
 
           	remove: function() {
+          		if (this._pollFn)
+          			poll.remove(this._pollFn);
           		if (this._onResize)
           			window.removeEventListener('resize', this._onResize);
           		if (this._mountTimer)
@@ -3397,7 +3404,7 @@ jobs:
           name: ImmortalWrt 25.12.2 ZTE E8820S Final Max Performance (Build #${{ github.run_number }})
           body: |
             Custom build final **ImmortalWrt v25.12.2** untuk **ZTE E8820S (BREED Layout HC5962)**:
-            - **Max Performance & Zero-Spike Latency:** Native Fullcone NAT, TCP BBR + `fq_codel` + DSCP EF Gaming Priority, `irqbalance` + 4-thread IRQ/RPS/XPS balancer.
+            - **Max Performance & Zero-Spike Latency:** Native Fullcone NAT, TCP BBR + `fq_codel` + DSCP EF Gaming Priority, 4-thread static IRQ/RPS/XPS balancer.
             - **SmartDNS IX Peering:** Port `6053` (DoH/DoT anti-blokir) & Port `6054` (`fastest-ip` peering IIX/OpenIXP/JKT-IX khusus gaming).
             - **Topologi Port:** Port fisik **WAN (biru)** masuk ke `br-lan` (`192.168.11.1`) sebagai LAN, sedangkan `lan1`–`lan4` (`wan1`–`wan4`), `wanusb`, `wwan`, & `wwan2` aktif di **MWAN3** dengan sticky gaming session.
             - **WiFi:** 2.4GHz `ImmortalWrt` (pass: `internet`) | 5GHz `ImmortalWrt-5GHZ` (pass: `internetcepat`).
