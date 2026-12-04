@@ -1,4 +1,4 @@
-name: Build ImmortalWrt ZTE E8820S (BREED + Full Kmods Repo)
+name: Build ImmortalWrt ZTE E8820S (BREED)
 
 on:
   workflow_dispatch:
@@ -50,9 +50,9 @@ jobs:
           path: |
             immortalwrt/dl
             immortalwrt/.ccache
-          key: immortalwrt-${{ inputs.branch }}-fullkmods-${{ hashFiles('.github/workflows/build.yml') }}
+          key: immortalwrt-${{ inputs.branch }}-official-${{ hashFiles('.github/workflows/build.yml') }}
           restore-keys: |
-            immortalwrt-${{ inputs.branch }}-fullkmods-
+            immortalwrt-${{ inputs.branch }}-official-
 
       - name: Update & Install Feeds
         working-directory: immortalwrt
@@ -328,34 +328,45 @@ jobs:
           FREERAM_EOF
           chmod 755 package/base-files/files/usr/bin/freeram.sh
 
-          # 6b. Tanamkan Helper Repository APK Lengkap (Custom Full Kmods + Semua Feed Resmi ImmortalWrt 25.12.2)
-          VER_CLEAN="${{ inputs.branch }}"
-          VER_CLEAN="${VER_CLEAN#v}"
-          cat <<APKFIX_EOF > package/base-files/files/usr/bin/fix-apk-repos.sh
+          # 6b. Tanamkan Helper Penyempurna Repository APK ImmortalWrt (Anti-404 & Semua Package Tersedia)
+          cat <<'APKFIX_EOF' > package/base-files/files/usr/bin/fix-apk-repos.sh
           #!/bin/sh
-          # Mengaktifkan seluruh ~1.000+ kmod-* custom vermagic + 11.000+ package resmi ImmortalWrt ${VER_CLEAN}
+          # Memastikan seluruh feed resmi ImmortalWrt 25.12.2 aktif dan feed 404 (kmods vermagic custom / video) dinonaktifkan
 
-          REPO_BASE="https://downloads.immortalwrt.org/releases/${VER_CLEAN}"
-          KMODS_REPO="https://raw.githubusercontent.com/${{ github.repository }}/kmods-feed/packages.adb"
+          REPO_BASE="https://downloads.immortalwrt.org/releases/25.12.2"
           DIST_FILE="/etc/apk/repositories.d/distfeeds.list"
           CUSTOM_FILE="/etc/apk/repositories.d/customfeeds.list"
 
           mkdir -p /etc/apk/repositories.d
 
-          cat <<EOF > "\$DIST_FILE"
-          \${KMODS_REPO}
-          \${REPO_BASE}/targets/ramips/mt7621/packages/packages.adb
-          \${REPO_BASE}/packages/mipsel_24kc/base/packages.adb
-          \${REPO_BASE}/packages/mipsel_24kc/luci/packages.adb
-          \${REPO_BASE}/packages/mipsel_24kc/packages/packages.adb
-          \${REPO_BASE}/packages/mipsel_24kc/routing/packages.adb
-          \${REPO_BASE}/packages/mipsel_24kc/telephony/packages.adb
-          \${REPO_BASE}/packages/mipsel_24kc/video/packages.adb
+          # Deteksi hash kmods resmi di server jika online, jika tidak cocok nonaktifkan agar apk update tidak error 404
+          KMOD_LINE=""
+          if [ -f "$DIST_FILE" ]; then
+              OLD_KMOD=$(grep -E '/targets/ramips/mt7621/kmods/' "$DIST_FILE" | sed 's/^#*//' | head -n 1)
+              if [ -n "$OLD_KMOD" ]; then
+                  if command -v uclient-fetch >/dev/null 2>&1 && uclient-fetch -q -T 4 --spider "$OLD_KMOD" 2>/dev/null; then
+                      KMOD_LINE="$OLD_KMOD"
+                  else
+                      KMOD_LINE="# $OLD_KMOD"
+                  fi
+              fi
+          fi
+
+          cat <<EOF > "$DIST_FILE"
+          ${REPO_BASE}/targets/ramips/mt7621/packages/packages.adb
+          ${KMOD_LINE}
+          ${REPO_BASE}/packages/mipsel_24kc/base/packages.adb
+          ${REPO_BASE}/packages/mipsel_24kc/luci/packages.adb
+          ${REPO_BASE}/packages/mipsel_24kc/packages/packages.adb
+          ${REPO_BASE}/packages/mipsel_24kc/routing/packages.adb
+          ${REPO_BASE}/packages/mipsel_24kc/telephony/packages.adb
+          # ${REPO_BASE}/packages/mipsel_24kc/video/packages.adb
           EOF
 
-          sed -i '/^$/d' "\$DIST_FILE"
-          if [ -f "\$CUSTOM_FILE" ]; then
-              sed -i 's|^\(http.*\)|# \1|' "\$CUSTOM_FILE" 2>/dev/null || true
+          # Bersihkan baris kosong & pastikan customfeeds.list tidak mengandung URL rusak
+          sed -i '/^$/d' "$DIST_FILE"
+          if [ -f "$CUSTOM_FILE" ]; then
+              sed -i 's|^\(http.*\)|# \1|' "$CUSTOM_FILE" 2>/dev/null || true
           fi
           APKFIX_EOF
           chmod 755 package/base-files/files/usr/bin/fix-apk-repos.sh
@@ -534,7 +545,7 @@ jobs:
               sleep 1
               _w=$((_w + 1))
           done
-          [ -s /etc/config/wireless ] || wifi config 2>/dev/null || true
+          [ -s /etc/config/wireless ] || wifi config > /etc/config/wireless 2>/dev/null || true
 
           for r in 0 1; do
               uci -q get "wireless.radio${r}" >/dev/null || continue
@@ -3603,14 +3614,14 @@ jobs:
                     package/base-files/files/usr/share/rpcd/acl.d/luci-app-nettraffic.json \
                     package/base-files/files/www/luci-static/resources/view/nettraffic/overview.js
 
-      - name: Gunakan config.buildinfo Resmi ImmortalWrt + Full Kmods Repo
+      - name: Gunakan config.buildinfo Resmi ImmortalWrt + Paket Tambahan
         working-directory: immortalwrt
         run: |
           VER="${{ inputs.branch }}"
           VER="${VER#v}"
           curl -fsSL "https://downloads.immortalwrt.org/releases/${VER}/targets/ramips/mt7621/config.buildinfo" -o .config
 
-          # Kunci build hanya untuk ZTE E8820S, namun kompilasi SEMUA kmod-* sebagai paket .apk (=m)
+          # Kunci build hanya untuk ZTE E8820S agar tidak merakit ratusan router lain, kmod massal & SDK
           sed -i '/CONFIG_TARGET_DEVICE_/d' .config
           sed -i '/CONFIG_TARGET_MULTI_PROFILE/d' .config
           sed -i '/CONFIG_TARGET_ALL_PROFILES/d' .config
@@ -3618,7 +3629,6 @@ jobs:
           sed -i '/CONFIG_ALL/d' .config
           sed -i '/CONFIG_IB/d' .config
           sed -i '/CONFIG_SDK/d' .config
-          sed -i '/CONFIG_BUILDBOT/d' .config
           sed -i '/CONFIG_VERSION_DIST/d' .config
           sed -i '/CONFIG_VERSION_NUMBER/d' .config
           sed -i '/CONFIG_VERSION_REPO/d' .config
@@ -3630,22 +3640,17 @@ jobs:
           # CONFIG_TARGET_MULTI_PROFILE is not set
           # CONFIG_TARGET_ALL_PROFILES is not set
           # CONFIG_TARGET_PER_DEVICE_ROOTFS is not set
-          CONFIG_ALL_KMODS=y
+          # CONFIG_ALL_KMODS is not set
           # CONFIG_ALL_NONSHARED is not set
           # CONFIG_ALL is not set
           # CONFIG_IB is not set
           # CONFIG_SDK is not set
-          # CONFIG_BUILDBOT is not set
           CONFIG_CCACHE=y
 
           # --- Identitas & Repo Resmi ImmortalWrt ${VER} untuk APK ---
           CONFIG_VERSION_DIST="ImmortalWrt"
           CONFIG_VERSION_NUMBER="${VER}"
           CONFIG_VERSION_REPO="https://downloads.immortalwrt.org/releases/${VER}"
-
-          # --- Driver WiFi Bawaan ZTE E8820S (Pastikan tertanam =y di image) ---
-          CONFIG_PACKAGE_kmod-mt7603=y
-          CONFIG_PACKAGE_kmod-mt76x2e=y
 
           # --- LuCI, Tema & SSL (Varian OpenSSL agar tidak bentrok apk) ---
           CONFIG_PACKAGE_luci=y
@@ -3707,50 +3712,28 @@ jobs:
           find dl -size -1024c -exec ls -l {} \;
           find dl -size -1024c -exec rm -f {} \;
 
-      - name: Compile Firmware & Semua Kmods ImmortalWrt
+      - name: Compile Firmware ImmortalWrt
         working-directory: immortalwrt
         run: |
           make -j$(nproc) || make -j1 V=s
-          make package/index
 
-      - name: Publish Full Kmods APK Repo ke Branch kmods-feed
-        run: |
-          mkdir -p /tmp/kmods-feed
-          cp -f immortalwrt/bin/targets/ramips/mt7621/packages/* /tmp/kmods-feed/
-          [ -f immortalwrt/public-key.pem ] && cp -f immortalwrt/public-key.pem /tmp/kmods-feed/
-
-          echo "Total file paket kmods terkompilasi: $(ls -1 /tmp/kmods-feed/*.apk | wc -l)"
-
-          cd /tmp/kmods-feed
-          git init
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout --orphan kmods-feed
-          git add -A
-          git commit -m "Publish full kmods APK feed for ${{ inputs.branch }} (Build #${{ github.run_number }})"
-          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
-          git push --force origin kmods-feed
-
-      - name: Siapkan File Output & Arsip Offline Kmods
+      - name: Siapkan File Output
         run: |
           mkdir -p output
           cp -f immortalwrt/bin/targets/ramips/mt7621/*zte_e8820s* output/
           cp -f immortalwrt/.config output/config.buildinfo
-          [ -f immortalwrt/public-key.pem ] && cp -f immortalwrt/public-key.pem output/
-          tar -czf output/kmods-repo-mt7621-${{ inputs.branch }}-build${{ github.run_number }}.tar.gz \
-            -C immortalwrt/bin/targets/ramips/mt7621/packages .
           ls -lh output/
 
       - name: Upload ke GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: immortalwrt-25.12.2-e8820s-${{ github.run_number }}
-          name: ImmortalWrt 25.12.2 ZTE E8820S Final + Full Kmods Repo (Build #${{ github.run_number }})
+          name: ImmortalWrt 25.12.2 ZTE E8820S Final Max Performance (Build #${{ github.run_number }})
           body: |
-            Custom build final **ImmortalWrt ${{ inputs.branch }}** untuk **ZTE E8820S (BREED Layout HC5962)** dengan **Repository APK 100% Lengkap**:
-            - **Full Kmods + Semua Feed Resmi Aktif:** Seluruh ~1.000+ modul kernel (`kmod-*`) dikompilasi dengan *vermagic* identik dan otomatis dipublish ke branch `kmods-feed` + seluruh 7 feed resmi ImmortalWrt 25.12.2 (`base`, `luci`, `packages`, `routing`, `telephony`, `video`, `targets`).
-            - **Max Performance & Zero-Spike Latency:** Native Fullcone NAT, TCP BBR + `fq_codel` + DSCP EF Gaming QoS (`prio` + `u32`), `nf_conntrack_checksum=0`, IRQ/RPS/XPS Ethernet/USB, & ZRAM 96MB.
-            - **WiFi Stabil Anti-Disconnect (MT7603E & MT7612E):** 2.4GHz `ImmortalWrt` (Ch `6`, pass: `internet`) | 5GHz `ImmortalWrt-5GHZ` (Ch `36` VHT80, pass: `internetcepat`).
+            Custom build final **ImmortalWrt ${{ inputs.branch }}** untuk **ZTE E8820S (BREED Layout HC5962)**:
+            - **Max Performance & Zero-Spike Latency:** Native Fullcone NAT, TCP BBR + `fq_codel` + DSCP EF Gaming QoS (`prio` + `u32`), `nf_conntrack_checksum=0`, IRQ/RPS/XPS Ethernet/USB (`eth0` `0xe` + hotplug `l3_device` modem USB), & ZRAM 96MB (`vm.page-cluster=0`).
+            - **APK Repository Ready:** Feed resmi ImmortalWrt 25.12.2 (`base`, `luci`, `packages`, `routing`, `telephony`, `targets`) bersih dari error 404 + sinkronisasi NTP IP instan untuk SSL HTTPS.
+            - **WiFi Stabil Anti-Disconnect (MT7603E & MT7612E):** 2.4GHz `ImmortalWrt` (Ch `6`, pass: `internet`) | 5GHz `ImmortalWrt-5GHZ` (Ch `36` VHT80, pass: `internetcepat`) dengan `disassoc_low_ack=0`, tanpa bentrok queue RPS/XPS WiFi.
             - **SmartDNS IX Peering & MWAN3 Agregasi Penuh:** Port `6053` (DoH/DoT) & Port `6054` (Jakarta IX Gaming), serta load balancing MWAN3 port 443 + sticky UDP gaming.
             - **Traffic Monitor v2 & Auto Maintenance 03:00:** Login LuCI `root` / `indonesiaraya`.
           files: output/*
