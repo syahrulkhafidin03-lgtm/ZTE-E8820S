@@ -360,7 +360,7 @@ jobs:
           ${REPO_BASE}/packages/mipsel_24kc/packages/packages.adb
           ${REPO_BASE}/packages/mipsel_24kc/routing/packages.adb
           ${REPO_BASE}/packages/mipsel_24kc/telephony/packages.adb
-          # ${REPO_BASE}/packages/mipsel_24kc/video/packages.adb
+          ${REPO_BASE}/packages/mipsel_24kc/video/packages.adb
           EOF
 
           # Bersihkan baris kosong & pastikan customfeeds.list tidak mengandung URL rusak
