@@ -1,4 +1,4 @@
-name: Build ImmortalWrt ZTE E8820S (BREED)
+name: Build ImmortalWrt ZTE E8820S (BREED + Full Kmods Repo)
 
 on:
   workflow_dispatch:
@@ -50,9 +50,9 @@ jobs:
           path: |
             immortalwrt/dl
             immortalwrt/.ccache
-          key: immortalwrt-${{ inputs.branch }}-official-${{ hashFiles('.github/workflows/build.yml') }}
+          key: immortalwrt-${{ inputs.branch }}-fullkmods-${{ hashFiles('.github/workflows/build.yml') }}
           restore-keys: |
-            immortalwrt-${{ inputs.branch }}-official-
+            immortalwrt-${{ inputs.branch }}-fullkmods-
 
       - name: Update & Install Feeds
         working-directory: immortalwrt
@@ -133,18 +133,18 @@ jobs:
           net.ipv4.tcp_keepalive_intvl=15
           net.ipv4.tcp_keepalive_probes=4
 
-          # --- Buffer, ARP & NAPI Polling Optimal untuk MT7621A (256MB RAM) ---
-          net.core.netdev_max_backlog=4096
+          # --- Buffer, ARP & NAPI Polling Optimal untuk MT7621A (256MB RAM + WiFi DMA Safe) ---
+          net.core.netdev_max_backlog=2048
           net.core.netdev_budget=300
           net.core.netdev_budget_usecs=4000
           net.core.dev_weight=64
           net.core.somaxconn=2048
-          net.core.rmem_default=262144
-          net.core.wmem_default=262144
-          net.core.rmem_max=2097152
-          net.core.wmem_max=2097152
-          net.ipv4.tcp_rmem=4096 87380 2097152
-          net.ipv4.tcp_wmem=4096 65536 2097152
+          net.core.rmem_default=131072
+          net.core.wmem_default=131072
+          net.core.rmem_max=1048576
+          net.core.wmem_max=1048576
+          net.ipv4.tcp_rmem=4096 87380 1048576
+          net.ipv4.tcp_wmem=4096 65536 1048576
           net.ipv4.udp_rmem_min=8192
           net.ipv4.udp_wmem_min=8192
           net.ipv4.neigh.default.gc_thresh1=128
@@ -152,7 +152,7 @@ jobs:
           net.ipv4.neigh.default.gc_thresh3=1024
 
           # --- Conntrack Multi-WAN Cepat (Zero Software Checksum Overhead) & ZRAM ---
-          net.netfilter.nf_conntrack_max=32768
+          net.netfilter.nf_conntrack_max=16384
           net.netfilter.nf_conntrack_checksum=0
           net.netfilter.nf_conntrack_tcp_timeout_established=1200
           net.netfilter.nf_conntrack_tcp_timeout_time_wait=15
@@ -160,7 +160,7 @@ jobs:
           net.netfilter.nf_conntrack_tcp_timeout_close_wait=15
           net.netfilter.nf_conntrack_udp_timeout=30
           net.netfilter.nf_conntrack_udp_timeout_stream=60
-          vm.min_free_kbytes=16384
+          vm.min_free_kbytes=12288
           vm.vfs_cache_pressure=150
           vm.swappiness=70
           vm.page-cluster=0
@@ -168,7 +168,7 @@ jobs:
           vm.dirty_ratio=10
           SYSCTL_EOF
 
-          # 5. Tanamkan Service Multi-Core IRQ, Conntrack Hashsize & RPS/XPS Load Balancer (4-Thread MT7621A)
+          # 5. Tanamkan Service Multi-Core IRQ & RPS/XPS (Khusus Ethernet/USB WAN, TANPA mengganggu WiFi mac80211)
           mkdir -p package/base-files/files/etc/init.d package/base-files/files/etc/hotplug.d/iface
           cat <<'CPUTUNE_EOF' > package/base-files/files/etc/init.d/cpu-net-tuning
           #!/bin/sh /etc/rc.common
@@ -179,7 +179,11 @@ jobs:
               _dev="$1"
               [ -d "$_dev" ] || return 0
               _ifname="${_dev##*/}"
-              [ "$_ifname" = "lo" ] && return 0
+
+              # Jangan sentuh loopback, bridge, maupun interface WiFi (mac80211 punya qdisc & AMPDU queue sendiri)
+              case "$_ifname" in
+                  lo|br-*|wlan*|phy*|mon*|ifb*|gre*|sit*|wg*) return 0 ;;
+              esac
 
               ip link set dev "$_ifname" txqueuelen 500 2>/dev/null || true
 
@@ -200,7 +204,8 @@ jobs:
 
           pin_irqs() {
               i=0
-              for irq in $(awk -F: '/eth|mt76|xhci|usb/ {print $1}' /proc/interrupts 2>/dev/null | tr -d ' '); do
+              # Hanya sebar IRQ Ethernet & USB XHCI; biarkan IRQ PCIe WiFi (mt76) di CPU default agar tidak out-of-order
+              for irq in $(awk -F: '/eth|xhci/ {print $1}' /proc/interrupts 2>/dev/null | tr -d ' '); do
                   mask=$((1 << (i % 4)))
                   printf "%x" "$mask" > "/proc/irq/$irq/smp_affinity" 2>/dev/null || true
                   i=$((i + 1))
@@ -209,9 +214,9 @@ jobs:
 
           start() {
               [ -w /sys/module/nf_conntrack/parameters/hashsize ] && \
-                  echo 8192 > /sys/module/nf_conntrack/parameters/hashsize 2>/dev/null || true
+                  echo 4096 > /sys/module/nf_conntrack/parameters/hashsize 2>/dev/null || true
 
-              echo 32768 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || true
+              echo 16384 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || true
 
               if [ -n "$1" ] && [ -d "/sys/class/net/$1" ]; then
                   tune_dev "/sys/class/net/$1"
@@ -312,7 +317,7 @@ jobs:
           done
           find /tmp -maxdepth 2 -type f \( -name "*.old" -o -name "*.gz" \) -delete 2>/dev/null || true
 
-          rm -rf /tmp/opkg-lists/* /var/cache/apk/* /tmp/*.apk /tmp/*.ipk 2>/dev/null || true
+          rm -rf /tmp/*.apk /tmp/*.ipk 2>/dev/null || true
           rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* /tmp/luci-upload* 2>/dev/null || true
           find /tmp -maxdepth 1 -type f -name "*.tmp" -mmin +60 -delete 2>/dev/null || true
 
@@ -322,6 +327,38 @@ jobs:
           logger -t freeram "Auto Maintenance 03:00 selesai: Sampah & cache dibersihkan (RAM Tersedia: ${MEM_BEFORE}MB -> ${MEM_AFTER}MB)"
           FREERAM_EOF
           chmod 755 package/base-files/files/usr/bin/freeram.sh
+
+          # 6b. Tanamkan Helper Repository APK Lengkap (Custom Full Kmods + Semua Feed Resmi ImmortalWrt 25.12.2)
+          VER_CLEAN="${{ inputs.branch }}"
+          VER_CLEAN="${VER_CLEAN#v}"
+          cat <<APKFIX_EOF > package/base-files/files/usr/bin/fix-apk-repos.sh
+          #!/bin/sh
+          # Mengaktifkan seluruh ~1.000+ kmod-* custom vermagic + 11.000+ package resmi ImmortalWrt ${VER_CLEAN}
+
+          REPO_BASE="https://downloads.immortalwrt.org/releases/${VER_CLEAN}"
+          KMODS_REPO="https://raw.githubusercontent.com/${{ github.repository }}/kmods-feed/packages.adb"
+          DIST_FILE="/etc/apk/repositories.d/distfeeds.list"
+          CUSTOM_FILE="/etc/apk/repositories.d/customfeeds.list"
+
+          mkdir -p /etc/apk/repositories.d
+
+          cat <<EOF > "\$DIST_FILE"
+          \${KMODS_REPO}
+          \${REPO_BASE}/targets/ramips/mt7621/packages/packages.adb
+          \${REPO_BASE}/packages/mipsel_24kc/base/packages.adb
+          \${REPO_BASE}/packages/mipsel_24kc/luci/packages.adb
+          \${REPO_BASE}/packages/mipsel_24kc/packages/packages.adb
+          \${REPO_BASE}/packages/mipsel_24kc/routing/packages.adb
+          \${REPO_BASE}/packages/mipsel_24kc/telephony/packages.adb
+          \${REPO_BASE}/packages/mipsel_24kc/video/packages.adb
+          EOF
+
+          sed -i '/^$/d' "\$DIST_FILE"
+          if [ -f "\$CUSTOM_FILE" ]; then
+              sed -i 's|^\(http.*\)|# \1|' "\$CUSTOM_FILE" 2>/dev/null || true
+          fi
+          APKFIX_EOF
+          chmod 755 package/base-files/files/usr/bin/fix-apk-repos.sh
 
           # 7. Tanamkan skrip uci-defaults permanen
           mkdir -p package/base-files/files/etc/uci-defaults
@@ -490,14 +527,14 @@ jobs:
           MWAN_POL_EOF
           uci commit mwan3
 
-          # --- 6. WIFI 2.4GHZ & 5GHZ PRO GAMING & THROUGHPUT TUNING (NON-DFS) ---
+          # --- 6. WIFI 2.4GHZ & 5GHZ STABIL & ANTI-DISCONNECT (MT7603E & MT7612E) ---
           _w=0
-          while [ "$_w" -lt 5 ]; do
+          while [ "$_w" -lt 8 ]; do
               [ -d /sys/class/ieee80211/phy0 ] && [ -d /sys/class/ieee80211/phy1 ] && break
               sleep 1
               _w=$((_w + 1))
           done
-          [ -s /etc/config/wireless ] || wifi detect > /etc/config/wireless 2>/dev/null || true
+          [ -s /etc/config/wireless ] || wifi config 2>/dev/null || true
 
           for r in 0 1; do
               uci -q get "wireless.radio${r}" >/dev/null || continue
@@ -512,7 +549,6 @@ jobs:
 
               uci set "wireless.radio${r}.disabled=0"
               uci set "wireless.radio${r}.country=ID"
-              uci set "wireless.radio${r}.ldpc=1"
 
               uci set "wireless.default_radio${r}=wifi-iface"
               uci set "wireless.default_radio${r}.device=radio${r}"
@@ -521,17 +557,21 @@ jobs:
               uci set "wireless.default_radio${r}.encryption=psk2+ccmp"
               uci set "wireless.default_radio${r}.disabled=0"
               uci set "wireless.default_radio${r}.wmm=1"
-              uci set "wireless.default_radio${r}.uapsd=0"
-              uci set "wireless.default_radio${r}.disassoc_low_ack=1"
-              uci set "wireless.default_radio${r}.ieee80211k=1"
-              uci set "wireless.default_radio${r}.bss_transition=1"
+              # Matikan disassoc_low_ack & 802.11k/v agar client HP tidak ditendang saat idle/sleep
+              uci set "wireless.default_radio${r}.disassoc_low_ack=0"
+              uci set "wireless.default_radio${r}.skip_inactivity_poll=1"
+              uci set "wireless.default_radio${r}.max_inactivity=300"
+              uci set "wireless.default_radio${r}.ieee80211k=0"
+              uci set "wireless.default_radio${r}.bss_transition=0"
+              uci -q delete "wireless.default_radio${r}.uapsd" || true
 
               if [ "$BAND" = "5g" ]; then
                   uci set "wireless.radio${r}.band=5g"
                   uci set "wireless.radio${r}.channel=36"
                   uci set "wireless.radio${r}.htmode=VHT80"
                   uci set "wireless.radio${r}.noscan=1"
-                  uci set "wireless.radio${r}.su_beamformee=1"
+                  uci set "wireless.radio${r}.ldpc=1"
+                  uci -q delete "wireless.radio${r}.su_beamformee" || true
                   uci set "wireless.radio${r}.txpower=20"
                   uci set "wireless.default_radio${r}.ssid=ImmortalWrt-5GHZ"
                   uci set "wireless.default_radio${r}.key=internetcepat"
@@ -540,15 +580,16 @@ jobs:
                   uci set "wireless.radio${r}.channel=6"
                   uci set "wireless.radio${r}.htmode=HT20"
                   uci set "wireless.radio${r}.txpower=18"
-                  uci set "wireless.radio${r}.legacy_rates=0"
+                  uci set "wireless.radio${r}.ldpc=0"
+                  uci set "wireless.radio${r}.legacy_rates=1"
                   uci set "wireless.default_radio${r}.ssid=ImmortalWrt"
                   uci set "wireless.default_radio${r}.key=internet"
               fi
           done
           uci commit wireless
 
-          # --- 7. SMARTDNS DUAL-ENGINE + ANYCAST JAKARTA IX GAMING ---
-          sed -i 's|^\(.*mipsel_24kc/video/packages.adb\)|#\1|' /etc/apk/repositories.d/*.list 2>/dev/null || true
+          # --- 7. REPOSITORY APK & SMARTDNS DUAL-ENGINE + ANYCAST JAKARTA IX GAMING ---
+          /usr/bin/fix-apk-repos.sh 2>/dev/null || true
 
           if command -v smartdns >/dev/null 2>&1; then
               mkdir -p /etc/smartdns
@@ -647,12 +688,12 @@ jobs:
               /etc/init.d/smartdns enable 2>/dev/null || true
           fi
 
-          # --- 8. NTP LOKAL INDONESIA, ZRAM 96MB & QoS ---
+          # --- 8. NTP IP LANGSUNG + LOKAL INDONESIA (SINKRON JAM INSTAN UNTUK HTTPS APK), ZRAM 96MB & QoS ---
           uci -q delete system.ntp.server || true
+          uci add_list system.ntp.server='162.159.200.1'
+          uci add_list system.ntp.server='162.159.200.123'
           uci add_list system.ntp.server='0.id.pool.ntp.org'
           uci add_list system.ntp.server='1.id.pool.ntp.org'
-          uci add_list system.ntp.server='2.id.pool.ntp.org'
-          uci add_list system.ntp.server='time.cloudflare.com'
           uci set system.@system[0].zram_size_mb='96'
           uci commit system
 
@@ -670,6 +711,7 @@ jobs:
           if [ "$UP_SEC" -gt 30 ]; then
               /etc/init.d/sysctl restart 2>/dev/null || true
               /etc/init.d/network reload 2>/dev/null || true
+              wifi reload 2>/dev/null || true
               /etc/init.d/firewall restart 2>/dev/null || true
               /etc/init.d/smartdns restart 2>/dev/null || true
               /etc/init.d/dnsmasq restart 2>/dev/null || true
@@ -3561,14 +3603,14 @@ jobs:
                     package/base-files/files/usr/share/rpcd/acl.d/luci-app-nettraffic.json \
                     package/base-files/files/www/luci-static/resources/view/nettraffic/overview.js
 
-      - name: Gunakan config.buildinfo Resmi ImmortalWrt + Paket Tambahan
+      - name: Gunakan config.buildinfo Resmi ImmortalWrt + Full Kmods Repo
         working-directory: immortalwrt
         run: |
           VER="${{ inputs.branch }}"
           VER="${VER#v}"
           curl -fsSL "https://downloads.immortalwrt.org/releases/${VER}/targets/ramips/mt7621/config.buildinfo" -o .config
 
-          # Kunci build hanya untuk ZTE E8820S agar tidak merakit ratusan router lain, kmod massal & SDK
+          # Kunci build hanya untuk ZTE E8820S, namun kompilasi SEMUA kmod-* sebagai paket .apk (=m)
           sed -i '/CONFIG_TARGET_DEVICE_/d' .config
           sed -i '/CONFIG_TARGET_MULTI_PROFILE/d' .config
           sed -i '/CONFIG_TARGET_ALL_PROFILES/d' .config
@@ -3576,20 +3618,34 @@ jobs:
           sed -i '/CONFIG_ALL/d' .config
           sed -i '/CONFIG_IB/d' .config
           sed -i '/CONFIG_SDK/d' .config
+          sed -i '/CONFIG_BUILDBOT/d' .config
+          sed -i '/CONFIG_VERSION_DIST/d' .config
+          sed -i '/CONFIG_VERSION_NUMBER/d' .config
+          sed -i '/CONFIG_VERSION_REPO/d' .config
 
-          cat <<'EOF' >> .config
+          cat <<EOF >> .config
           CONFIG_TARGET_ramips=y
           CONFIG_TARGET_ramips_mt7621=y
           CONFIG_TARGET_ramips_mt7621_DEVICE_zte_e8820s=y
           # CONFIG_TARGET_MULTI_PROFILE is not set
           # CONFIG_TARGET_ALL_PROFILES is not set
           # CONFIG_TARGET_PER_DEVICE_ROOTFS is not set
-          # CONFIG_ALL_KMODS is not set
+          CONFIG_ALL_KMODS=y
           # CONFIG_ALL_NONSHARED is not set
           # CONFIG_ALL is not set
           # CONFIG_IB is not set
           # CONFIG_SDK is not set
+          # CONFIG_BUILDBOT is not set
           CONFIG_CCACHE=y
+
+          # --- Identitas & Repo Resmi ImmortalWrt ${VER} untuk APK ---
+          CONFIG_VERSION_DIST="ImmortalWrt"
+          CONFIG_VERSION_NUMBER="${VER}"
+          CONFIG_VERSION_REPO="https://downloads.immortalwrt.org/releases/${VER}"
+
+          # --- Driver WiFi Bawaan ZTE E8820S (Pastikan tertanam =y di image) ---
+          CONFIG_PACKAGE_kmod-mt7603=y
+          CONFIG_PACKAGE_kmod-mt76x2e=y
 
           # --- LuCI, Tema & SSL (Varian OpenSSL agar tidak bentrok apk) ---
           CONFIG_PACKAGE_luci=y
@@ -3651,30 +3707,50 @@ jobs:
           find dl -size -1024c -exec ls -l {} \;
           find dl -size -1024c -exec rm -f {} \;
 
-      - name: Compile Firmware ImmortalWrt
+      - name: Compile Firmware & Semua Kmods ImmortalWrt
         working-directory: immortalwrt
         run: |
           make -j$(nproc) || make -j1 V=s
+          make package/index
 
-      - name: Siapkan File Output
+      - name: Publish Full Kmods APK Repo ke Branch kmods-feed
+        run: |
+          mkdir -p /tmp/kmods-feed
+          cp -f immortalwrt/bin/targets/ramips/mt7621/packages/* /tmp/kmods-feed/
+          [ -f immortalwrt/public-key.pem ] && cp -f immortalwrt/public-key.pem /tmp/kmods-feed/
+
+          echo "Total file paket kmods terkompilasi: $(ls -1 /tmp/kmods-feed/*.apk | wc -l)"
+
+          cd /tmp/kmods-feed
+          git init
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan kmods-feed
+          git add -A
+          git commit -m "Publish full kmods APK feed for ${{ inputs.branch }} (Build #${{ github.run_number }})"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git push --force origin kmods-feed
+
+      - name: Siapkan File Output & Arsip Offline Kmods
         run: |
           mkdir -p output
           cp -f immortalwrt/bin/targets/ramips/mt7621/*zte_e8820s* output/
           cp -f immortalwrt/.config output/config.buildinfo
+          [ -f immortalwrt/public-key.pem ] && cp -f immortalwrt/public-key.pem output/
+          tar -czf output/kmods-repo-mt7621-${{ inputs.branch }}-build${{ github.run_number }}.tar.gz \
+            -C immortalwrt/bin/targets/ramips/mt7621/packages .
           ls -lh output/
 
       - name: Upload ke GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: immortalwrt-25.12.2-e8820s-${{ github.run_number }}
-          name: ImmortalWrt 25.12.2 ZTE E8820S Final Max Performance (Build #${{ github.run_number }})
+          name: ImmortalWrt 25.12.2 ZTE E8820S Final + Full Kmods Repo (Build #${{ github.run_number }})
           body: |
-            Custom build final **ImmortalWrt ${{ inputs.branch }}** untuk **ZTE E8820S (BREED Layout HC5962)**:
-            - **Max Performance & Zero-Spike Latency:** Native Fullcone NAT, TCP BBR + `fq_codel` + DSCP EF Gaming QoS (`prio` + `u32`), `nf_conntrack_checksum=0`, 4-thread IRQ/RPS/XPS (`eth0` `0xe` + hotplug `l3_device` modem USB), & ZRAM 96MB (`vm.page-cluster=0`).
-            - **SmartDNS IX Peering:** Port `6053` (murni DoH/DoT terenkripsi anti-ISP hijack) & Port `6054` (`fastest-ip` Anycast Jakarta IX khusus gaming).
-            - **Topologi & Agregasi Penuh MWAN3:** Port fisik **WAN (biru)** masuk ke `br-lan` (`192.168.11.1`) sebagai LAN, sedangkan `lan1`–`lan4` (`wan1`–`wan4`), `wanusb`, `wwan`, & `wwan2` aktif di **MWAN3** dengan agregasi multi-koneksi penuh pada HTTPS TCP/QUIC 443 serta sticky session khusus Gaming UDP.
-            - **Traffic Monitor v2 (Hemat CPU & NAND):** Deteksi ISP (HTTPS), IP publik, latency/jitter/packet loss, per-WAN ping, serta monitoring 5 port fisik & seluruh interface (interval 2 detik, auto-save flash 15 menit).
-            - **WiFi Pro Non-DFS:** 2.4GHz `ImmortalWrt` (Ch `6`, pass: `internet`) | 5GHz `ImmortalWrt-5GHZ` (Ch `36` VHT80, pass: `internetcepat`) dengan LDPC, Beamforming, & `uapsd=0`.
-            - **Login LuCI:** `root` / `indonesiaraya`.
-            - **Auto Maintenance 03:00:** Pembersihan RAM, log, & cache otomatis setiap pukul `03:00` + NTP lokal Indonesia (`id.pool.ntp.org`).
+            Custom build final **ImmortalWrt ${{ inputs.branch }}** untuk **ZTE E8820S (BREED Layout HC5962)** dengan **Repository APK 100% Lengkap**:
+            - **Full Kmods + Semua Feed Resmi Aktif:** Seluruh ~1.000+ modul kernel (`kmod-*`) dikompilasi dengan *vermagic* identik dan otomatis dipublish ke branch `kmods-feed` + seluruh 7 feed resmi ImmortalWrt 25.12.2 (`base`, `luci`, `packages`, `routing`, `telephony`, `video`, `targets`).
+            - **Max Performance & Zero-Spike Latency:** Native Fullcone NAT, TCP BBR + `fq_codel` + DSCP EF Gaming QoS (`prio` + `u32`), `nf_conntrack_checksum=0`, IRQ/RPS/XPS Ethernet/USB, & ZRAM 96MB.
+            - **WiFi Stabil Anti-Disconnect (MT7603E & MT7612E):** 2.4GHz `ImmortalWrt` (Ch `6`, pass: `internet`) | 5GHz `ImmortalWrt-5GHZ` (Ch `36` VHT80, pass: `internetcepat`).
+            - **SmartDNS IX Peering & MWAN3 Agregasi Penuh:** Port `6053` (DoH/DoT) & Port `6054` (Jakarta IX Gaming), serta load balancing MWAN3 port 443 + sticky UDP gaming.
+            - **Traffic Monitor v2 & Auto Maintenance 03:00:** Login LuCI `root` / `indonesiaraya`.
           files: output/*
