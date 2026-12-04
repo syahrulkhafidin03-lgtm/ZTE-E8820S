@@ -1,34 +1,71 @@
-name: Build ImmortalWrt ZTE E8820S (BREED)
+name: Build ImmortalWrt Firmware
+run-name: Build ImmortalWrt Firmware for ZTE E8820S ${{ inputs.repo_branch }}
 
 on:
   workflow_dispatch:
     inputs:
-      branch:
-        description: 'Versi Rilis ImmortalWrt'
+      repo_branch:
+        description: 'Versi Rilis ImmortalWrt (contoh: v25.12.2)'
         required: true
         default: 'v25.12.2'
-        type: choice
-        options:
-          - v25.12.2
+        type: string
+
+      target_arch:
+        description: 'Target architecture'
+        required: true
+        default: 'ramips/mt7621'
+        type: string
+
+      config_link:
+        description: 'URL config.buildinfo (biarkan "auto" untuk ambil otomatis dari server resmi)'
+        required: true
+        default: 'auto'
+        type: string
+
+      toolchain_link:
+        description: 'URL pre-compiled toolchain (biarkan "auto" untuk deteksi otomatis)'
+        required: true
+        default: 'auto'
+        type: string
+
+      llvm_link:
+        description: 'URL pre-compiled LLVM BPF (biarkan "auto" untuk deteksi otomatis)'
+        required: true
+        default: 'auto'
+        type: string
+
+      is_latest:
+        description: 'Set rilis sebagai Latest'
+        default: true
+        type: boolean
+
+      is_prerelease:
+        description: 'Set rilis sebagai Pre-release'
+        default: false
+        type: boolean
 
 permissions:
   contents: write
+
+env:
+  REPO_URL: https://github.com/immortalwrt/immortalwrt.git
 
 jobs:
   build:
     runs-on: ubuntu-24.04
 
     steps:
-      - name: Checkout Repo ZTE-E8820S
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Bersihkan Ruang Disk Runner
+      - name: Free Disk Space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo docker image prune --all --force || true
+          sudo apt-get clean
           df -h
 
-      - name: Install Dependensi Kompilasi
+      - name: Install Build Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
@@ -38,30 +75,64 @@ jobs:
             libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev lld llvm lrzsz \
             msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply \
             python3-docutils python3-pyelftools qemu-utils re2c rsync squashfs-tools subversion swig \
-            texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+            texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd file
 
-      - name: Clone Source ImmortalWrt
+      - name: Clone ImmortalWrt Source
         run: |
-          git clone --depth=1 -b "${{ inputs.branch }}" https://github.com/immortalwrt/immortalwrt.git immortalwrt
+          git clone --depth 1 "$REPO_URL" -b "${{ inputs.repo_branch }}" immortalwrt
 
-      - name: Cache Source & Ccache
-        uses: actions/cache@v4
-        with:
-          path: |
-            immortalwrt/dl
-            immortalwrt/.ccache
-          key: immortalwrt-${{ inputs.branch }}-official-${{ hashFiles('.github/workflows/build.yml') }}
-          restore-keys: |
-            immortalwrt-${{ inputs.branch }}-official-
+      - name: Download External Toolchain & LLVM BPF
+        run: |
+          VER="${{ inputs.repo_branch }}"
+          VER="${VER#v}"
+          TARGET="${{ inputs.target_arch }}"
+          BASE_URL="https://downloads.immortalwrt.org/releases/${VER}/targets/${TARGET}"
+
+          TOOLCHAIN_URL="${{ inputs.toolchain_link }}"
+          LLVM_URL="${{ inputs.llvm_link }}"
+
+          if [ "$TOOLCHAIN_URL" = "auto" ] || [ "$LLVM_URL" = "auto" ]; then
+            INDEX_HTML="$(curl -fsSL "${BASE_URL}/")"
+          fi
+
+          if [ "$TOOLCHAIN_URL" = "auto" ]; then
+            TC_FILE="$(printf '%s' "$INDEX_HTML" | grep -oE 'immortalwrt-toolchain-[^"'\''<>]*Linux-x86_64\.tar\.[a-z0-9]+' | head -n 1)"
+            [ -n "$TC_FILE" ] || { echo "Gagal mendeteksi file toolchain di ${BASE_URL}/"; exit 1; }
+            TOOLCHAIN_URL="${BASE_URL}/${TC_FILE}"
+          fi
+
+          if [ "$LLVM_URL" = "auto" ]; then
+            LLVM_FILE="$(printf '%s' "$INDEX_HTML" | grep -oE '(immortalwrt-)?llvm-bpf-[^"'\''<>]*Linux-x86_64\.tar\.[a-z0-9]+' | head -n 1)"
+            [ -n "$LLVM_FILE" ] || { echo "Gagal mendeteksi file llvm-bpf di ${BASE_URL}/"; exit 1; }
+            LLVM_URL="${BASE_URL}/${LLVM_FILE}"
+          fi
+
+          echo "TOOLCHAIN_URL=${TOOLCHAIN_URL}" >> "$GITHUB_ENV"
+          echo "LLVM_URL=${LLVM_URL}" >> "$GITHUB_ENV"
+
+          mkdir -p /opt/toolchain
+          toolchain_name="${TOOLCHAIN_URL##*/}"
+          llvm_name="${LLVM_URL##*/}"
+
+          echo "Downloading ${toolchain_name}..."
+          wget -q "$TOOLCHAIN_URL"
+          tar -xf "$toolchain_name" -C /opt/toolchain --strip-components=2 --wildcards "*/toolchain-mipsel_24kc_gcc-*"
+          rm -f "$toolchain_name"
+          [ -d /opt/toolchain/bin ] || { echo "Ekstraksi toolchain gagal"; exit 1; }
+
+          echo "Downloading ${llvm_name}..."
+          wget -q "$LLVM_URL"
+          tar -xf "$llvm_name" -C ./immortalwrt
+          rm -f "$llvm_name"
 
       - name: Update & Install Feeds
-        working-directory: immortalwrt
+        working-directory: ./immortalwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Terapkan Patch BREED, Max Tuning, SmartDNS IX & MWAN3
-        working-directory: immortalwrt
+      - name: Applying Patch BREED, BBR/FQ_CoDel, SmartDNS & MWAN3
+        working-directory: ./immortalwrt
         run: |
           # 0. Bersihkan line-ending Windows (CRLF -> LF) di folder patch
           sed -i 's/\r$//' ../patch/* 2>/dev/null || true
@@ -69,17 +140,29 @@ jobs:
           # 1. Timpa DTS dengan peta partisi BREED dari folder patch/
           cp -f ../patch/mt7621_zte_e8820s.dts target/linux/ramips/dts/mt7621_zte_e8820s.dts
 
-          # 2. Ganti definisi zte_e8820s bawaan dengan versi BREED (patch/zte.txt)
+          # 2. Ganti definisi zte_e8820s bawaan dengan versi BREED (patch/zte.txt) sambil menjaga DEVICE_PACKAGES resmi
           python3 - <<'PY'
           import re
           mk_path = "target/linux/ramips/image/mt7621.mk"
           with open(mk_path, "r", encoding="utf-8") as f:
               content = f.read()
+
+          orig_match = re.search(r"(?:^|\n)(define Device/zte_e8820s\b.*?TARGET_DEVICES \+= zte_e8820s)[ \t]*\n?", content, flags=re.DOTALL)
+          orig_pkgs = "DEVICE_PACKAGES := kmod-mt7603 kmod-mt76x2 kmod-usb3"
+          if orig_match:
+              pkg_line = re.search(r"^[ \t]*(DEVICE_PACKAGES[ \t]*:=.*)$", orig_match.group(1), flags=re.MULTILINE)
+              if pkg_line:
+                  orig_pkgs = pkg_line.group(1).strip()
+
           content = re.sub(r"(?:^|\n)define Device/zte_e8820s\b.*?TARGET_DEVICES \+= zte_e8820s[ \t]*\n?", "\n", content, flags=re.DOTALL)
           with open("../patch/zte.txt", "r", encoding="utf-8") as f:
-              zte_patch = f.read()
+              zte_patch = f.read().strip()
+
+          if "DEVICE_PACKAGES" not in zte_patch:
+              zte_patch = re.sub(r"\nendef\b", f"\n  {orig_pkgs}\nendef", zte_patch, count=1)
+
           with open(mk_path, "w", encoding="utf-8") as f:
-              f.write(content.rstrip() + "\n\n" + zte_patch.strip() + "\n")
+              f.write(content.rstrip() + "\n\n" + zte_patch + "\n")
           PY
 
           # 3. Terapkan patch LED & Sysupgrade secara aman
@@ -115,10 +198,10 @@ jobs:
                           f.write(upg_content)
           PY
 
-          # 4. Tanamkan Kernel Sysctl Max Performance (BBR, fq_codel, Zero-Spike Latency & ZRAM Pro)
+          # 4. Tanamkan Kernel Sysctl (TCP BBR & fq_codel Stabil Tanpa Error Key)
           mkdir -p package/base-files/files/etc/sysctl.d
           cat <<'SYSCTL_EOF' > package/base-files/files/etc/sysctl.d/99-performance.conf
-          # --- TCP BBR & Fair Queue CoDel (Ultra-Low Latency & Anti-Bufferbloat) ---
+          # --- TCP BBR & Fair Queue CoDel (Ping Stabil & Anti-Bufferbloat) ---
           net.core.default_qdisc=fq_codel
           net.ipv4.tcp_congestion_control=bbr
           net.ipv4.tcp_fastopen=3
@@ -133,27 +216,12 @@ jobs:
           net.ipv4.tcp_keepalive_intvl=15
           net.ipv4.tcp_keepalive_probes=4
 
-          # --- Buffer, ARP & NAPI Polling Optimal untuk MT7621A (256MB RAM + WiFi DMA Safe) ---
-          net.core.netdev_max_backlog=2048
-          net.core.netdev_budget=300
-          net.core.netdev_budget_usecs=4000
-          net.core.dev_weight=64
-          net.core.somaxconn=2048
-          net.core.rmem_default=131072
-          net.core.wmem_default=131072
+          # --- Buffer Socket & Conntrack Aman untuk MT7621 (256MB RAM) ---
           net.core.rmem_max=1048576
           net.core.wmem_max=1048576
           net.ipv4.tcp_rmem=4096 87380 1048576
           net.ipv4.tcp_wmem=4096 65536 1048576
-          net.ipv4.udp_rmem_min=8192
-          net.ipv4.udp_wmem_min=8192
-          net.ipv4.neigh.default.gc_thresh1=128
-          net.ipv4.neigh.default.gc_thresh2=512
-          net.ipv4.neigh.default.gc_thresh3=1024
-
-          # --- Conntrack Multi-WAN Cepat (Zero Software Checksum Overhead) & ZRAM ---
           net.netfilter.nf_conntrack_max=16384
-          net.netfilter.nf_conntrack_checksum=0
           net.netfilter.nf_conntrack_tcp_timeout_established=1200
           net.netfilter.nf_conntrack_tcp_timeout_time_wait=15
           net.netfilter.nf_conntrack_tcp_timeout_fin_wait=15
@@ -168,140 +236,7 @@ jobs:
           vm.dirty_ratio=10
           SYSCTL_EOF
 
-          # 5. Tanamkan Service Multi-Core IRQ & RPS/XPS (Khusus Ethernet/USB WAN, TANPA mengganggu WiFi mac80211)
-          mkdir -p package/base-files/files/etc/init.d package/base-files/files/etc/hotplug.d/iface
-          cat <<'CPUTUNE_EOF' > package/base-files/files/etc/init.d/cpu-net-tuning
-          #!/bin/sh /etc/rc.common
-
-          START=99
-
-          tune_dev() {
-              _dev="$1"
-              [ -d "$_dev" ] || return 0
-              _ifname="${_dev##*/}"
-
-              # Jangan sentuh loopback, bridge, maupun interface WiFi (mac80211 punya qdisc & AMPDU queue sendiri)
-              case "$_ifname" in
-                  lo|br-*|wlan*|phy*|mon*|ifb*|gre*|sit*|wg*) return 0 ;;
-              esac
-
-              ip link set dev "$_ifname" txqueuelen 500 2>/dev/null || true
-
-              # eth0 (master DSA): sisakan CPU0 untuk Hardware IRQ, sebar SoftIRQ ke CPU1-3 (0xe)
-              _mask="f"
-              [ "$_ifname" = "eth0" ] && _mask="e"
-
-              for rps in "$_dev"/queues/rx-*/rps_cpus; do
-                  [ -w "$rps" ] && echo "$_mask" > "$rps" 2>/dev/null || true
-              done
-              for rfc in "$_dev"/queues/rx-*/rps_flow_cnt; do
-                  [ -w "$rfc" ] && echo "4096" > "$rfc" 2>/dev/null || true
-              done
-              for xps in "$_dev"/queues/tx-*/xps_cpus; do
-                  [ -w "$xps" ] && echo "$_mask" > "$xps" 2>/dev/null || true
-              done
-          }
-
-          pin_irqs() {
-              i=0
-              # Hanya sebar IRQ Ethernet & USB XHCI; biarkan IRQ PCIe WiFi (mt76) di CPU default agar tidak out-of-order
-              for irq in $(awk -F: '/eth|xhci/ {print $1}' /proc/interrupts 2>/dev/null | tr -d ' '); do
-                  mask=$((1 << (i % 4)))
-                  printf "%x" "$mask" > "/proc/irq/$irq/smp_affinity" 2>/dev/null || true
-                  i=$((i + 1))
-              done
-          }
-
-          start() {
-              [ -w /sys/module/nf_conntrack/parameters/hashsize ] && \
-                  echo 4096 > /sys/module/nf_conntrack/parameters/hashsize 2>/dev/null || true
-
-              echo 16384 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || true
-
-              if [ -n "$1" ] && [ -d "/sys/class/net/$1" ]; then
-                  tune_dev "/sys/class/net/$1"
-              else
-                  pin_irqs
-                  for dev in /sys/class/net/*; do
-                      tune_dev "$dev"
-                  done
-              fi
-          }
-          CPUTUNE_EOF
-          chmod 755 package/base-files/files/etc/init.d/cpu-net-tuning
-
-          cat <<'CPUTUNE_HP_EOF' > package/base-files/files/etc/hotplug.d/iface/98-cpu-net-tuning
-          #!/bin/sh
-          [ "$ACTION" = "ifup" ] || exit 0
-          _l3=""
-          if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
-              _l3="$(ubus call "network.interface.$INTERFACE" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
-          fi
-          _dev="${_l3:-$DEVICE}"
-          [ -n "$_dev" ] && /etc/init.d/cpu-net-tuning start "$_dev" 2>/dev/null || true
-          CPUTUNE_HP_EOF
-          chmod 755 package/base-files/files/etc/hotplug.d/iface/98-cpu-net-tuning
-
-          # 5b. Tanamkan Service & Hotplug QoS Prioritas DSCP EF (Per-Port tanpa reset WAN lain)
-          cat <<'QOS_EOF' > package/base-files/files/etc/init.d/wan-dscp-qos
-          #!/bin/sh /etc/rc.common
-
-          START=99
-          STOP=10
-
-          WAN_DEVS="lan1 lan2 lan3 lan4 usb0 wwan0 wwan1"
-
-          apply_dev() {
-              _dev="$1"
-              [ -d "/sys/class/net/$_dev" ] || return 0
-              tc qdisc del dev "$_dev" root 2>/dev/null || true
-              tc qdisc replace dev "$_dev" root handle 1: prio bands 3 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1
-              tc qdisc replace dev "$_dev" parent 1:1 handle 10: fq_codel
-              tc qdisc replace dev "$_dev" parent 1:2 handle 20: fq_codel
-              tc qdisc replace dev "$_dev" parent 1:3 handle 30: fq_codel
-              tc filter replace dev "$_dev" protocol ip parent 1:0 prio 1 u32 match ip tos 0xb8 0xfc flowid 1:1
-          }
-
-          start() {
-              modprobe sch_prio 2>/dev/null || true
-              modprobe sch_fq_codel 2>/dev/null || true
-              modprobe cls_u32 2>/dev/null || true
-
-              if [ -n "$1" ]; then
-                  apply_dev "$1"
-              else
-                  for dev in $WAN_DEVS; do
-                      apply_dev "$dev"
-                  done
-              fi
-          }
-
-          stop() {
-              for dev in $WAN_DEVS; do
-                  [ -d "/sys/class/net/$dev" ] || continue
-                  tc qdisc del dev "$dev" root 2>/dev/null || true
-              done
-          }
-          QOS_EOF
-          chmod 755 package/base-files/files/etc/init.d/wan-dscp-qos
-
-          cat <<'HOTPLUG_EOF' > package/base-files/files/etc/hotplug.d/iface/99-wan-dscp-qos
-          #!/bin/sh
-          [ "$ACTION" = "ifup" ] || exit 0
-          case "$INTERFACE" in
-              wan1|wan2|wan3|wan4|wanusb|wwan|wwan2)
-                  _l3=""
-                  if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
-                      _l3="$(ubus call "network.interface.$INTERFACE" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
-                  fi
-                  _dev="${_l3:-$DEVICE}"
-                  [ -n "$_dev" ] && /etc/init.d/wan-dscp-qos start "$_dev" 2>/dev/null || true
-                  ;;
-          esac
-          HOTPLUG_EOF
-          chmod 755 package/base-files/files/etc/hotplug.d/iface/99-wan-dscp-qos
-
-          # 6. Tanamkan /usr/bin/freeram.sh (Pembersih RAM & Sampah Otomatis Jam 03:00)
+          # 5. Tanamkan /usr/bin/freeram.sh (Pembersih RAM & Sampah Otomatis Jam 03:00)
           mkdir -p package/base-files/files/usr/bin
           cat <<'FREERAM_EOF' > package/base-files/files/usr/bin/freeram.sh
           #!/bin/sh
@@ -328,50 +263,7 @@ jobs:
           FREERAM_EOF
           chmod 755 package/base-files/files/usr/bin/freeram.sh
 
-          # 6b. Tanamkan Helper Penyempurna Repository APK ImmortalWrt (Anti-404 & Semua Package Tersedia)
-          cat <<'APKFIX_EOF' > package/base-files/files/usr/bin/fix-apk-repos.sh
-          #!/bin/sh
-          # Memastikan seluruh feed resmi ImmortalWrt 25.12.2 aktif dan feed 404 (kmods vermagic custom / video) dinonaktifkan
-
-          REPO_BASE="https://downloads.immortalwrt.org/releases/25.12.2"
-          DIST_FILE="/etc/apk/repositories.d/distfeeds.list"
-          CUSTOM_FILE="/etc/apk/repositories.d/customfeeds.list"
-
-          mkdir -p /etc/apk/repositories.d
-
-          # Deteksi hash kmods resmi di server jika online, jika tidak cocok nonaktifkan agar apk update tidak error 404
-          KMOD_LINE=""
-          if [ -f "$DIST_FILE" ]; then
-              OLD_KMOD=$(grep -E '/targets/ramips/mt7621/kmods/' "$DIST_FILE" | sed 's/^#*//' | head -n 1)
-              if [ -n "$OLD_KMOD" ]; then
-                  if command -v uclient-fetch >/dev/null 2>&1 && uclient-fetch -q -T 4 --spider "$OLD_KMOD" 2>/dev/null; then
-                      KMOD_LINE="$OLD_KMOD"
-                  else
-                      KMOD_LINE="# $OLD_KMOD"
-                  fi
-              fi
-          fi
-
-          cat <<EOF > "$DIST_FILE"
-          ${REPO_BASE}/targets/ramips/mt7621/packages/packages.adb
-          ${KMOD_LINE}
-          ${REPO_BASE}/packages/mipsel_24kc/base/packages.adb
-          ${REPO_BASE}/packages/mipsel_24kc/luci/packages.adb
-          ${REPO_BASE}/packages/mipsel_24kc/packages/packages.adb
-          ${REPO_BASE}/packages/mipsel_24kc/routing/packages.adb
-          ${REPO_BASE}/packages/mipsel_24kc/telephony/packages.adb
-          ${REPO_BASE}/packages/mipsel_24kc/video/packages.adb
-          EOF
-
-          # Bersihkan baris kosong & pastikan customfeeds.list tidak mengandung URL rusak
-          sed -i '/^$/d' "$DIST_FILE"
-          if [ -f "$CUSTOM_FILE" ]; then
-              sed -i 's|^\(http.*\)|# \1|' "$CUSTOM_FILE" 2>/dev/null || true
-          fi
-          APKFIX_EOF
-          chmod 755 package/base-files/files/usr/bin/fix-apk-repos.sh
-
-          # 7. Tanamkan skrip uci-defaults permanen
+          # 6. Tanamkan skrip uci-defaults permanen
           mkdir -p package/base-files/files/etc/uci-defaults
           cat <<'OUTER_EOF' > package/base-files/files/etc/uci-defaults/999-custom-settings
           #!/bin/sh
@@ -379,13 +271,21 @@ jobs:
           # --- 1. SET PASSWORD ROOT LUCI (root / indonesiaraya) ---
           printf 'indonesiaraya\nindonesiaraya\n' | passwd root >/dev/null 2>&1 || true
 
-          # --- 2. MULTI-CORE CPU PACKET STEERING & STATIC IRQ TUNING ---
-          uci set network.globals=globals
-          uci set network.globals.packet_steering='0'
-          uci -q delete network.globals.packet_steering_all || true
-          /etc/init.d/cpu-net-tuning enable 2>/dev/null || true
+          # --- 2. AKTIFKAN & KONFIGURASI IRQBALANCE OTOMATIS ---
+          if [ -x /etc/init.d/irqbalance ]; then
+              if uci -q get irqbalance.@irqbalance[0] >/dev/null; then
+                  uci set irqbalance.@irqbalance[0].enabled='1'
+                  uci set irqbalance.@irqbalance[0].interval='10'
+              else
+                  uci set irqbalance.irqbalance=irqbalance
+                  uci set irqbalance.irqbalance.enabled='1'
+                  uci set irqbalance.irqbalance.interval='10'
+              fi
+              uci commit irqbalance
+              /etc/init.d/irqbalance enable 2>/dev/null || true
+          fi
 
-          # --- 3. TOPOLOGI NETWORK: PORT WAN FISIK KE BR-LAN, LAN1-LAN4 JADI WAN ---
+          # --- 3. TOPOLOGI NETWORK: PORT WAN FISIK KE BR-LAN, LAN1-LAN4 + USB/MODEM JADI WAN ---
           uci delete network.wan 2>/dev/null || true
           uci delete network.wan6 2>/dev/null || true
 
@@ -432,6 +332,12 @@ jobs:
           uci set network.wanusb.metric='50'
           uci set network.wanusb.peerdns='0'
 
+          uci set network.wanusb2=interface
+          uci set network.wanusb2.device='eth1'
+          uci set network.wanusb2.proto='dhcp'
+          uci set network.wanusb2.metric='55'
+          uci set network.wanusb2.peerdns='0'
+
           uci set network.wwan=interface
           uci set network.wwan.device='wwan0'
           uci set network.wwan.proto='dhcp'
@@ -446,15 +352,27 @@ jobs:
 
           uci commit network
 
-          # --- 4. FIREWALL: NATIVE FULLCONE NAT & DSCP GAMING PRIORITY (FW4 LIST SYNTAX) ---
+          # --- 4. FIREWALL: NATIVE FULLCONE NAT & DSCP GAMING PRIORITY ---
           uci set firewall.@defaults[0].fullcone='1'
           uci set firewall.@defaults[0].flow_offloading='0'
           uci set firewall.@defaults[0].flow_offloading_hw='0'
 
-          uci delete firewall.@zone[1].network 2>/dev/null || true
-          for iface in wan1 wan2 wan3 wan4 wanusb wwan wwan2; do
-              uci add_list firewall.@zone[1].network="$iface"
+          WAN_ZONE=""
+          zidx=0
+          while uci -q get "firewall.@zone[$zidx]" >/dev/null; do
+              if [ "$(uci -q get "firewall.@zone[$zidx].name")" = "wan" ]; then
+                  WAN_ZONE="firewall.@zone[$zidx]"
+                  break
+              fi
+              zidx=$((zidx + 1))
           done
+
+          if [ -n "$WAN_ZONE" ]; then
+              uci -q delete "$WAN_ZONE.network" || true
+              for iface in wan1 wan2 wan3 wan4 wanusb wanusb2 wwan wwan2; do
+                  uci add_list "$WAN_ZONE.network=$iface"
+              done
+          fi
 
           uci -q delete firewall.gaming_dscp || true
           uci set firewall.gaming_dscp=rule
@@ -477,7 +395,7 @@ jobs:
 
           MWAN_EOF
 
-          for iface in wan1 wan2 wan3 wan4 wanusb wwan wwan2; do
+          for iface in wan1 wan2 wan3 wan4 wanusb wanusb2 wwan wwan2; do
               cat <<MWAN_IF_EOF >> /etc/config/mwan3
           config interface '$iface'
           	option enabled '1'
@@ -507,6 +425,7 @@ jobs:
           	list use_member 'wan3_m1_w1'
           	list use_member 'wan4_m1_w1'
           	list use_member 'wanusb_m1_w1'
+          	list use_member 'wanusb2_m1_w1'
           	list use_member 'wwan_m1_w1'
           	list use_member 'wwan2_m1_w1'
           	option last_resort 'default'
@@ -539,13 +458,7 @@ jobs:
           uci commit mwan3
 
           # --- 6. WIFI 2.4GHZ & 5GHZ STABIL & ANTI-DISCONNECT (MT7603E & MT7612E) ---
-          _w=0
-          while [ "$_w" -lt 8 ]; do
-              [ -d /sys/class/ieee80211/phy0 ] && [ -d /sys/class/ieee80211/phy1 ] && break
-              sleep 1
-              _w=$((_w + 1))
-          done
-          [ -s /etc/config/wireless ] || wifi config > /etc/config/wireless 2>/dev/null || true
+          while uci -q delete wireless.@wifi-iface[0]; do :; done
 
           for r in 0 1; do
               uci -q get "wireless.radio${r}" >/dev/null || continue
@@ -568,7 +481,6 @@ jobs:
               uci set "wireless.default_radio${r}.encryption=psk2+ccmp"
               uci set "wireless.default_radio${r}.disabled=0"
               uci set "wireless.default_radio${r}.wmm=1"
-              # Matikan disassoc_low_ack & 802.11k/v agar client HP tidak ditendang saat idle/sleep
               uci set "wireless.default_radio${r}.disassoc_low_ack=0"
               uci set "wireless.default_radio${r}.skip_inactivity_poll=1"
               uci set "wireless.default_radio${r}.max_inactivity=300"
@@ -599,12 +511,11 @@ jobs:
           done
           uci commit wireless
 
-          # --- 7. REPOSITORY APK & SMARTDNS DUAL-ENGINE + ANYCAST JAKARTA IX GAMING ---
-          /usr/bin/fix-apk-repos.sh 2>/dev/null || true
-
+          # --- 7. SMARTDNS DUAL-ENGINE + ANYCAST JAKARTA IX GAMING ---
           if command -v smartdns >/dev/null 2>&1; then
               mkdir -p /etc/smartdns
               while uci -q delete smartdns.@smartdns[0]; do :; done
+              while uci -q delete smartdns.@server[0]; do :; done
               uci add smartdns smartdns >/dev/null
               uci set smartdns.@smartdns[0].enabled='1'
               uci set smartdns.@smartdns[0].server_name='smartdns-e8820s'
@@ -699,7 +610,7 @@ jobs:
               /etc/init.d/smartdns enable 2>/dev/null || true
           fi
 
-          # --- 8. NTP IP LANGSUNG + LOKAL INDONESIA (SINKRON JAM INSTAN UNTUK HTTPS APK), ZRAM 96MB & QoS ---
+          # --- 8. NTP IP LANGSUNG + LOKAL INDONESIA & ZRAM 96MB ---
           uci -q delete system.ntp.server || true
           uci add_list system.ntp.server='162.159.200.1'
           uci add_list system.ntp.server='162.159.200.123'
@@ -709,7 +620,6 @@ jobs:
           uci commit system
 
           [ -x /etc/init.d/zram ] && /etc/init.d/zram enable 2>/dev/null || true
-          /etc/init.d/wan-dscp-qos enable 2>/dev/null || true
 
           # --- 9. AUTO FREERAM & CLEAR SAMPAH CRONTAB (SETIAP JAM 03:00) ---
           mkdir -p /etc/crontabs
@@ -721,14 +631,13 @@ jobs:
           UP_SEC=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
           if [ "$UP_SEC" -gt 30 ]; then
               /etc/init.d/sysctl restart 2>/dev/null || true
+              /etc/init.d/irqbalance restart 2>/dev/null || true
               /etc/init.d/network reload 2>/dev/null || true
               wifi reload 2>/dev/null || true
               /etc/init.d/firewall restart 2>/dev/null || true
               /etc/init.d/smartdns restart 2>/dev/null || true
               /etc/init.d/dnsmasq restart 2>/dev/null || true
               /etc/init.d/mwan3 restart 2>/dev/null || true
-              /etc/init.d/cpu-net-tuning start 2>/dev/null || true
-              /etc/init.d/wan-dscp-qos start 2>/dev/null || true
           fi
 
           exit 0
@@ -736,7 +645,7 @@ jobs:
           chmod 755 package/base-files/files/etc/uci-defaults/999-custom-settings
 
       - name: Tanamkan Custom Package luci-app-nettraffic
-        working-directory: immortalwrt
+        working-directory: ./immortalwrt
         run: |
           mkdir -p package/base-files/files/etc/config \
                    package/base-files/files/etc/init.d \
@@ -747,7 +656,6 @@ jobs:
                    package/base-files/files/usr/share/rpcd/acl.d \
                    package/base-files/files/www/luci-static/resources/view/nettraffic
 
-          # 1. /etc/config/nettraffic (Hemat CPU & Anti-Aus NAND Flash)
           cat <<'NT_CFG_EOF' > package/base-files/files/etc/config/nettraffic
           config settings 'settings'
           	option interval '2'
@@ -756,7 +664,6 @@ jobs:
           	option ports 'wan'
           NT_CFG_EOF
 
-          # 2. /etc/init.d/nettraffic
           cat <<'NT_INIT_EOF' > package/base-files/files/etc/init.d/nettraffic
           #!/bin/sh /etc/rc.common
 
@@ -780,7 +687,6 @@ jobs:
           }
           NT_INIT_EOF
 
-          # 3. /etc/uci-defaults/90_luci-app-nettraffic
           cat <<'NT_UCI_EOF' > package/base-files/files/etc/uci-defaults/90_luci-app-nettraffic
           #!/bin/sh
 
@@ -796,7 +702,6 @@ jobs:
           exit 0
           NT_UCI_EOF
 
-          # 4. /usr/libexec/rpcd/nettraffic
           cat <<'NT_RPCD_EOF' > package/base-files/files/usr/libexec/rpcd/nettraffic
           #!/bin/sh
           # rpcd plugin for luci-app-nettraffic.
@@ -848,7 +753,6 @@ jobs:
           esac
           NT_RPCD_EOF
 
-          # 5. /usr/libexec/nettrafficd
           cat <<'NETTRAFFICD_EOF' > package/base-files/files/usr/libexec/nettrafficd
           #!/bin/sh
           # nettrafficd - Persistent Real-Time Multi-WAN, ISP & Latency Traffic Monitor for LuCI.
@@ -920,6 +824,8 @@ jobs:
           	_uc=""; _uo=""
           	read -r _uc < "$SYS_NET/$_ud/carrier" 2>/dev/null || true
           	read -r _uo < "$SYS_NET/$_ud/operstate" 2>/dev/null || true
+          	[ "$_uc" = "0" ] && return 1
+          	[ "$_uo" = "down" ] && return 1
           	[ "$_uc" = "1" ] || [ "$_uo" = "up" ] && return 0
           	if command -v ip >/dev/null 2>&1; then
           		case "$(ip -4 addr show dev "$_ud" 2>/dev/null)" in
@@ -1017,7 +923,7 @@ jobs:
           	fi
 
           	if command -v ubus >/dev/null 2>&1; then
-          		for _if in wan wan1 wan2 wan3 wan4 wanusb wwan wwan2; do
+          		for _if in wan wan1 wan2 wan3 wan4 wanusb wanusb2 wwan wwan2; do
           			_l3="$(ubus call "network.interface.$_if" status 2>/dev/null | \
           				sed -n 's/.*"l3_device"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | \
           				head -n 1)"
@@ -1032,7 +938,7 @@ jobs:
           			fi
           		done
           	elif command -v uci >/dev/null 2>&1; then
-          		for _if in wan wan1 wan2 wan3 wan4 wanusb wwan wwan2; do
+          		for _if in wan wan1 wan2 wan3 wan4 wanusb wanusb2 wwan wwan2; do
           			_d="$(uci -q get "network.$_if.device" 2>/dev/null)"
           			[ -n "$_d" ] || _d="$(uci -q get "network.$_if.ifname" 2>/dev/null)"
           			add_wan "$_d"
@@ -1074,7 +980,7 @@ jobs:
           		esac
           		_usb=0
           		case "$_d" in
-          			usb*|wwan*|rndis*) _usb=1 ;;
+          			usb*|wwan*|rndis*|eth1*) _usb=1 ;;
           		esac
           		if [ "$_usb" = 0 ] && [ -e "$_p/device" ]; then
           			_real="$(readlink -f "$_p/device" 2>/dev/null)"
@@ -1393,7 +1299,7 @@ jobs:
           	if command -v ubus >/dev/null 2>&1; then
           		_mjson="$(ubus call mwan3 status 2>/dev/null || true)"
           		if [ -n "$_mjson" ]; then
-          			for _if in wan wan1 wan2 wan3 wan4 wanusb wwan wwan2; do
+          			for _if in wan wan1 wan2 wan3 wan4 wanusb wanusb2 wwan wwan2; do
           				_st=""
           				if command -v jsonfilter >/dev/null 2>&1; then
           					_st="$(printf '%s' "$_mjson" | jsonfilter -e "@.interfaces.${_if}.status" 2>/dev/null || true)"
@@ -1434,7 +1340,7 @@ jobs:
           	_force="$1"
           	_devs="$2"
 
-          	_subpid="$(sh -c 'echo $PPID' 2>/dev/null)"
+          	_subpid="$(exec sh -c 'echo $PPID' 2>/dev/null)"
           	if [ -d "$PROBE_LOCK" ]; then
           		_lpid=""
           		read -r _lpid < "$PROBE_LOCK/pid" 2>/dev/null || true
@@ -1444,7 +1350,7 @@ jobs:
           			rm -rf "$PROBE_LOCK" 2>/dev/null || true
           		fi
           	fi
-          	mkdir "$PROBE_LOCK" 2>/dev/null || return 0
+          	mkdir "$PROBE_LOCK" 2>/dev/null || exit 0
           	echo "${_subpid:-$$}" > "$PROBE_LOCK/pid" 2>/dev/null || true
 
           	_now="$(date +%s)"
@@ -1634,6 +1540,7 @@ jobs:
           		"$(clean_str "$_country")" \
           		"$_ping_cf" "$_ping_gg" "$_jitter" "$_loss" "$_now" > "$_itmp"
           	mv -f "$_itmp" "$ISPINFO_FILE"
+          	exit 0
           }
 
           collect_system() {
@@ -1870,7 +1777,8 @@ jobs:
           			lan3) _label="WAN 3 (Port LAN3)"; _kind="wan" ;;
           			lan4) _label="WAN 4 (Port LAN4)"; _kind="wan" ;;
           			br-lan) _label="br-lan"; _kind="bridge" ;;
-          			usb*) _label="USB"; _kind="usb" ;;
+          			usb*) _label="USB Tethering"; _kind="usb" ;;
+          			eth1*) _label="USB LAN / Modem"; _kind="usb" ;;
           			wwan*) _label="USB Modem"; _kind="usb" ;;
           			wan) _label="LAN (Port WAN)"; _kind="lan" ;;
           			pppoe-wan) _label="WAN PPPoE"; _kind="wan" ;;
@@ -2007,7 +1915,6 @@ jobs:
           SAVED_AT=0
 
           load_state
-          sum_devices
           check_periods
 
           WAN_DEVS=""
@@ -2028,6 +1935,7 @@ jobs:
           trap 'PROBE_REQUESTED=1' USR2
 
           detect_wan
+          [ "$TOTAL_RX" -eq 0 ] && [ "$TOTAL_TX" -eq 0 ] && sum_devices
           detect_monitors
           restore_history
           collect_system
@@ -2138,8 +2046,6 @@ jobs:
           	done
           	mv -f "$_rates_tmp" "$RATES_FILE"
 
-          	sum_devices
-
           	if [ "$_elapsed" = "0" ] || [ "$_elapsed" = "0.000" ]; then
           		_rx_rate="0.00"
           		_tx_rate="0.00"
@@ -2148,6 +2054,8 @@ jobs:
           		_tx_rate="$(awk -v d="$SAMPLE_TX" -v t="$_elapsed" 'BEGIN { if (t > 0) printf "%.2f", d / t; else print "0.00" }')"
           	fi
 
+          	TOTAL_RX=$((TOTAL_RX + SAMPLE_RX))
+          	TOTAL_TX=$((TOTAL_TX + SAMPLE_TX))
           	DAY_RX=$((DAY_RX + SAMPLE_RX))
           	DAY_TX=$((DAY_TX + SAMPLE_TX))
           	MONTH_RX=$((MONTH_RX + SAMPLE_RX))
@@ -2184,7 +2092,6 @@ jobs:
           exit 0
           NETTRAFFICD_EOF
 
-          # 6. /usr/share/luci/menu.d/luci-app-nettraffic.json
           cat <<'NT_MENU_EOF' > package/base-files/files/usr/share/luci/menu.d/luci-app-nettraffic.json
           {
           	"admin/services/nettraffic": {
@@ -2201,7 +2108,6 @@ jobs:
           }
           NT_MENU_EOF
 
-          # 7. /usr/share/rpcd/acl.d/luci-app-nettraffic.json
           cat <<'NT_ACL_EOF' > package/base-files/files/usr/share/rpcd/acl.d/luci-app-nettraffic.json
           {
           	"luci-app-nettraffic": {
@@ -2220,7 +2126,6 @@ jobs:
           }
           NT_ACL_EOF
 
-          # 8. /www/luci-static/resources/view/nettraffic/overview.js
           cat <<'NETTRAFFIC_JS_EOF' > package/base-files/files/www/luci-static/resources/view/nettraffic/overview.js
           'use strict';
           'require view';
@@ -3250,7 +3155,7 @@ jobs:
           		ifaces = ifaces.filter(function(item) { return item && item.device; });
 
           		var usbFound = status.usb_found === true || ifaces.some(function(i) {
-          			return i.kind === 'usb' || /^(usb|wwan|rndis)/.test(String(i.device || ''));
+          			return i.kind === 'usb' || /^(usb|wwan|rndis|eth1)/.test(String(i.device || ''));
           		});
 
           		if (!usbFound) {
@@ -3361,7 +3266,7 @@ jobs:
 
           		return callProbe().then(function() {
           			return new Promise(function(resolve) {
-          				window.setTimeout(resolve, 2200);
+          				window.setTimeout(resolve, 4800);
           			}).then(function() {
           				return self.refresh();
           			});
@@ -3604,7 +3509,6 @@ jobs:
           });
           NETTRAFFIC_JS_EOF
 
-          # 9. Setel hak akses (permissions) seluruh file luci-app-nettraffic
           chmod 755 package/base-files/files/usr/libexec/nettrafficd \
                     package/base-files/files/usr/libexec/rpcd/nettraffic \
                     package/base-files/files/etc/init.d/nettraffic \
@@ -3614,26 +3518,31 @@ jobs:
                     package/base-files/files/usr/share/rpcd/acl.d/luci-app-nettraffic.json \
                     package/base-files/files/www/luci-static/resources/view/nettraffic/overview.js
 
-      - name: Gunakan config.buildinfo Resmi ImmortalWrt + Paket Tambahan
-        working-directory: immortalwrt
+      - name: Generate Custom Configuration & Inject Toolchain
+        working-directory: ./immortalwrt
         run: |
-          VER="${{ inputs.branch }}"
+          VER="${{ inputs.repo_branch }}"
           VER="${VER#v}"
-          curl -fsSL "https://downloads.immortalwrt.org/releases/${VER}/targets/ramips/mt7621/config.buildinfo" -o .config
+          TARGET="${{ inputs.target_arch }}"
+          CONFIG_URL="${{ inputs.config_link }}"
 
-          # Kunci build hanya untuk ZTE E8820S agar tidak merakit ratusan router lain, kmod massal & SDK
+          if [ "$CONFIG_URL" = "auto" ]; then
+            CONFIG_URL="https://downloads.immortalwrt.org/releases/${VER}/targets/${TARGET}/config.buildinfo"
+          fi
+
+          wget -q -O .config "$CONFIG_URL"
+          ./scripts/ext-toolchain.sh --toolchain /opt/toolchain --overwrite-config --config "$TARGET"
+
+          # Hapus multi-profile, ALL_KMODS, SDK & ImageBuilder — PERTAHANKAN CONFIG_VERSION_* agar vermagic cocok 100% dengan server resmi
           sed -i '/CONFIG_TARGET_DEVICE_/d' .config
           sed -i '/CONFIG_TARGET_MULTI_PROFILE/d' .config
           sed -i '/CONFIG_TARGET_ALL_PROFILES/d' .config
           sed -i '/CONFIG_TARGET_PER_DEVICE_ROOTFS/d' .config
-          sed -i '/CONFIG_ALL/d' .config
+          sed -i '/CONFIG_ALL_KMODS/d' .config
           sed -i '/CONFIG_IB/d' .config
           sed -i '/CONFIG_SDK/d' .config
-          sed -i '/CONFIG_VERSION_DIST/d' .config
-          sed -i '/CONFIG_VERSION_NUMBER/d' .config
-          sed -i '/CONFIG_VERSION_REPO/d' .config
 
-          cat <<EOF >> .config
+          cat <<'EOF' >> .config
           CONFIG_TARGET_ramips=y
           CONFIG_TARGET_ramips_mt7621=y
           CONFIG_TARGET_ramips_mt7621_DEVICE_zte_e8820s=y
@@ -3641,16 +3550,8 @@ jobs:
           # CONFIG_TARGET_ALL_PROFILES is not set
           # CONFIG_TARGET_PER_DEVICE_ROOTFS is not set
           # CONFIG_ALL_KMODS is not set
-          # CONFIG_ALL_NONSHARED is not set
-          # CONFIG_ALL is not set
           # CONFIG_IB is not set
           # CONFIG_SDK is not set
-          CONFIG_CCACHE=y
-
-          # --- Identitas & Repo Resmi ImmortalWrt ${VER} untuk APK ---
-          CONFIG_VERSION_DIST="ImmortalWrt"
-          CONFIG_VERSION_NUMBER="${VER}"
-          CONFIG_VERSION_REPO="https://downloads.immortalwrt.org/releases/${VER}"
 
           # --- LuCI, Tema & SSL (Varian OpenSSL agar tidak bentrok apk) ---
           CONFIG_PACKAGE_luci=y
@@ -3662,14 +3563,12 @@ jobs:
           # CONFIG_PACKAGE_libustream-mbedtls is not set
           # CONFIG_PACKAGE_px5g-mbedtls is not set
 
-          # --- Multi-Core, TCP BBR, Fullcone NAT, ZRAM & QoS DSCP ---
-          # CONFIG_PACKAGE_irqbalance is not set
+          # --- Multi-Core IRQBalance, TCP BBR, Fullcone NAT & ZRAM ---
+          CONFIG_PACKAGE_irqbalance=y
+          CONFIG_PACKAGE_luci-app-irqbalance=y
           CONFIG_PACKAGE_kmod-tcp-bbr=y
           CONFIG_PACKAGE_kmod-nft-fullcone=y
           CONFIG_PACKAGE_zram-swap=y
-          CONFIG_PACKAGE_tc-tiny=y
-          CONFIG_PACKAGE_kmod-sched-core=y
-          CONFIG_PACKAGE_kmod-sched=y
           CONFIG_PACKAGE_ethtool=y
           CONFIG_PACKAGE_conntrack=y
 
@@ -3705,35 +3604,59 @@ jobs:
 
           make defconfig
 
-      - name: Download Source Paket
-        working-directory: immortalwrt
+      - name: Download Packages
+        working-directory: ./immortalwrt
         run: |
           make download -j$(nproc)
           find dl -size -1024c -exec ls -l {} \;
           find dl -size -1024c -exec rm -f {} \;
 
-      - name: Compile Firmware ImmortalWrt
-        working-directory: immortalwrt
+      - name: Compile ImmortalWrt
+        working-directory: ./immortalwrt
         run: |
+          echo "$(nproc) thread compile"
           make -j$(nproc) || make -j1 V=s
+          rm -rf bin/targets/ramips/mt7621/packages
 
-      - name: Siapkan File Output
+      - name: Extract Vermagic
+        id: get_vermagic
         run: |
-          mkdir -p output
-          cp -f immortalwrt/bin/targets/ramips/mt7621/*zte_e8820s* output/
-          cp -f immortalwrt/.config output/config.buildinfo
-          ls -lh output/
+          MANIFEST_FILE=$(ls immortalwrt/bin/targets/ramips/mt7621/*.manifest 2>/dev/null | head -n 1)
+          VERMAGIC=$(grep -oP '^kernel - [^~]+~\K[a-f0-9]+' "$MANIFEST_FILE" 2>/dev/null | head -n 1)
+          if [ -z "$VERMAGIC" ]; then
+            VERMAGIC_FILE=$(find immortalwrt/build_dir -name .vermagic 2>/dev/null | head -n 1)
+            [ -f "$VERMAGIC_FILE" ] && VERMAGIC=$(tr -d '[:space:]' < "$VERMAGIC_FILE")
+          fi
+          VER_URL=$(dirname "$TOOLCHAIN_URL")
 
-      - name: Upload ke GitHub Releases
+          if [ -n "$VERMAGIC" ] && curl -fsSL "$VER_URL/kmods/" | grep -q "$VERMAGIC"; then
+            echo "vermagic=$VERMAGIC | ✅ Matched with ImmortalWrt Official Build" >> "$GITHUB_OUTPUT"
+          else
+            echo "vermagic=${VERMAGIC:-unknown} | ⚠️ Custom Kernel Vermagic" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate Release Tag
+        id: tag
+        run: |
+          echo "release_tag=${{ inputs.repo_branch }}-$(date +'%Y.%m.%d-%H%M')" >> "$GITHUB_OUTPUT"
+          echo "release_name=ImmortalWrt ZTE E8820S ${{ inputs.repo_branch }} ($(date +'%Y.%m.%d'))" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: immortalwrt-25.12.2-e8820s-${{ github.run_number }}
-          name: ImmortalWrt 25.12.2 ZTE E8820S Final Max Performance (Build #${{ github.run_number }})
+          tag_name: ${{ steps.tag.outputs.release_tag }}
+          name: ${{ steps.tag.outputs.release_name }}
+          prerelease: ${{ inputs.is_prerelease }}
+          make_latest: ${{ inputs.is_prerelease == false && inputs.is_latest && 'true' || 'false' }}
+          files: |
+            immortalwrt/bin/targets/ramips/mt7621/*zte_e8820s*
+            immortalwrt/bin/targets/ramips/mt7621/profiles.json
+            immortalwrt/.config
           body: |
-            Custom build final **ImmortalWrt ${{ inputs.branch }}** untuk **ZTE E8820S (BREED Layout HC5962)**:
-            - **Max Performance & Zero-Spike Latency:** Native Fullcone NAT, TCP BBR + `fq_codel` + DSCP EF Gaming QoS (`prio` + `u32`), `nf_conntrack_checksum=0`, IRQ/RPS/XPS Ethernet/USB (`eth0` `0xe` + hotplug `l3_device` modem USB), & ZRAM 96MB (`vm.page-cluster=0`).
-            - **APK Repository Ready:** Feed resmi ImmortalWrt 25.12.2 (`base`, `luci`, `packages`, `routing`, `telephony`, `targets`) bersih dari error 404 + sinkronisasi NTP IP instan untuk SSL HTTPS.
-            - **WiFi Stabil Anti-Disconnect (MT7603E & MT7612E):** 2.4GHz `ImmortalWrt` (Ch `6`, pass: `internet`) | 5GHz `ImmortalWrt-5GHZ` (Ch `36` VHT80, pass: `internetcepat`) dengan `disassoc_low_ack=0`, tanpa bentrok queue RPS/XPS WiFi.
-            - **SmartDNS IX Peering & MWAN3 Agregasi Penuh:** Port `6053` (DoH/DoT) & Port `6054` (Jakarta IX Gaming), serta load balancing MWAN3 port 443 + sticky UDP gaming.
-            - **Traffic Monitor v2 & Auto Maintenance 03:00:** Login LuCI `root` / `indonesiaraya`.
-          files: output/*
+            ## ZTE E8820S ImmortalWrt Firmware ${{ inputs.repo_branch }} (BREED Layout HC5962)
+            - **Version:** `${{ inputs.repo_branch }}`
+            - **Vermagic:** `${{ steps.get_vermagic.outputs.vermagic }}`
+            - **Toolchain:** Pre-compiled Official ImmortalWrt Toolchain + LLVM BPF (`apk` feed & `kmods` 100% sinkron)
+            - **Topologi & Login:** IP `192.168.11.1` (`root` / `indonesiaraya`) | Port WAN fisik = LAN, Port LAN1–LAN4 + USB0/ETH1/WWAN0/WWAN1 = Multi-WAN MWAN3
+            - **WiFi Anti-Disconnect:** 2.4GHz `ImmortalWrt` (Ch `6`, pass: `internet`) | 5GHz `ImmortalWrt-5GHZ` (Ch `36` VHT80, pass: `internetcepat`)
+            - **Performance & Fitur:** `irqbalance` + `luci-app-irqbalance` (aktif otomatis), TCP BBR + `fq_codel`, Native Fullcone NAT, DSCP EF Gaming Firewall, SmartDNS Dual-Engine (`6053` DoH/DoT & `6054` Jakarta IX Gaming), ZRAM 96MB, Traffic Monitor v2, & Auto FreeRAM `03:00`.
