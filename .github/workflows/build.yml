@@ -135,8 +135,8 @@ jobs:
 
           # --- Buffer, ARP & NAPI Polling Optimal untuk MT7621A (256MB RAM) ---
           net.core.netdev_max_backlog=4096
-          net.core.netdev_budget=600
-          net.core.netdev_budget_usecs=8000
+          net.core.netdev_budget=300
+          net.core.netdev_budget_usecs=4000
           net.core.dev_weight=64
           net.core.somaxconn=2048
           net.core.rmem_default=262144
@@ -151,8 +151,9 @@ jobs:
           net.ipv4.neigh.default.gc_thresh2=512
           net.ipv4.neigh.default.gc_thresh3=1024
 
-          # --- Conntrack Multi-WAN Cepat & Tuning ZRAM Single-Page ---
+          # --- Conntrack Multi-WAN Cepat (Zero Software Checksum Overhead) & ZRAM ---
           net.netfilter.nf_conntrack_max=32768
+          net.netfilter.nf_conntrack_checksum=0
           net.netfilter.nf_conntrack_tcp_timeout_established=1200
           net.netfilter.nf_conntrack_tcp_timeout_time_wait=15
           net.netfilter.nf_conntrack_tcp_timeout_fin_wait=15
@@ -182,14 +183,18 @@ jobs:
 
               ip link set dev "$_ifname" txqueuelen 500 2>/dev/null || true
 
+              # eth0 (master DSA): sisakan CPU0 untuk Hardware IRQ, sebar SoftIRQ ke CPU1-3 (0xe)
+              _mask="f"
+              [ "$_ifname" = "eth0" ] && _mask="e"
+
               for rps in "$_dev"/queues/rx-*/rps_cpus; do
-                  [ -w "$rps" ] && echo "f" > "$rps" 2>/dev/null || true
+                  [ -w "$rps" ] && echo "$_mask" > "$rps" 2>/dev/null || true
               done
               for rfc in "$_dev"/queues/rx-*/rps_flow_cnt; do
                   [ -w "$rfc" ] && echo "4096" > "$rfc" 2>/dev/null || true
               done
               for xps in "$_dev"/queues/tx-*/xps_cpus; do
-                  [ -w "$xps" ] && echo "f" > "$xps" 2>/dev/null || true
+                  [ -w "$xps" ] && echo "$_mask" > "$xps" 2>/dev/null || true
               done
           }
 
@@ -223,7 +228,12 @@ jobs:
           cat <<'CPUTUNE_HP_EOF' > package/base-files/files/etc/hotplug.d/iface/98-cpu-net-tuning
           #!/bin/sh
           [ "$ACTION" = "ifup" ] || exit 0
-          [ -n "$DEVICE" ] && /etc/init.d/cpu-net-tuning start "$DEVICE" 2>/dev/null || true
+          _l3=""
+          if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
+              _l3="$(ubus call "network.interface.$INTERFACE" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
+          fi
+          _dev="${_l3:-$DEVICE}"
+          [ -n "$_dev" ] && /etc/init.d/cpu-net-tuning start "$_dev" 2>/dev/null || true
           CPUTUNE_HP_EOF
           chmod 755 package/base-files/files/etc/hotplug.d/iface/98-cpu-net-tuning
 
@@ -275,7 +285,12 @@ jobs:
           [ "$ACTION" = "ifup" ] || exit 0
           case "$INTERFACE" in
               wan1|wan2|wan3|wan4|wanusb|wwan|wwan2)
-                  [ -n "$DEVICE" ] && /etc/init.d/wan-dscp-qos start "$DEVICE" 2>/dev/null || true
+                  _l3=""
+                  if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
+                      _l3="$(ubus call "network.interface.$INTERFACE" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
+                  fi
+                  _dev="${_l3:-$DEVICE}"
+                  [ -n "$_dev" ] && /etc/init.d/wan-dscp-qos start "$_dev" 2>/dev/null || true
                   ;;
           esac
           HOTPLUG_EOF
@@ -407,7 +422,7 @@ jobs:
 
           uci commit firewall
 
-          # --- 5. MWAN3 CONFIGURATION (LOAD BALANCE + FAST FAILOVER + STICKY SESSION) ---
+          # --- 5. MWAN3 CONFIGURATION (AGREGASI PENUH PORT 443 + STICKY GAMING UDP) ---
           cat <<'MWAN_EOF' > /etc/config/mwan3
           config globals 'globals'
           	option mmx_mask '0x3F00'
@@ -456,20 +471,16 @@ jobs:
           	option timeout '1800'
           	option use_policy 'balanced'
 
-          config rule 'https_tcp_sticky'
+          config rule 'https_tcp_balanced'
           	option family 'ipv4'
           	option dest_port '443'
           	option proto 'tcp'
-          	option sticky '1'
-          	option timeout '600'
           	option use_policy 'balanced'
 
-          config rule 'https_udp_sticky'
+          config rule 'https_udp_balanced'
           	option family 'ipv4'
           	option dest_port '443'
           	option proto 'udp'
-          	option sticky '1'
-          	option timeout '600'
           	option use_policy 'balanced'
 
           config rule 'default_rule_v4'
@@ -479,14 +490,14 @@ jobs:
           MWAN_POL_EOF
           uci commit mwan3
 
-          # --- 6. WIFI 2.4GHZ & 5GHZ PRO GAMING & THROUGHPUT TUNING ---
+          # --- 6. WIFI 2.4GHZ & 5GHZ PRO GAMING & THROUGHPUT TUNING (NON-DFS) ---
           _w=0
           while [ "$_w" -lt 5 ]; do
               [ -d /sys/class/ieee80211/phy0 ] && [ -d /sys/class/ieee80211/phy1 ] && break
               sleep 1
               _w=$((_w + 1))
           done
-          [ -s /etc/config/wireless ] || wifi config
+          [ -s /etc/config/wireless ] || wifi detect > /etc/config/wireless 2>/dev/null || true
 
           for r in 0 1; do
               uci -q get "wireless.radio${r}" >/dev/null || continue
@@ -501,7 +512,6 @@ jobs:
 
               uci set "wireless.radio${r}.disabled=0"
               uci set "wireless.radio${r}.country=ID"
-              uci set "wireless.radio${r}.channel=auto"
               uci set "wireless.radio${r}.ldpc=1"
 
               uci set "wireless.default_radio${r}=wifi-iface"
@@ -518,6 +528,7 @@ jobs:
 
               if [ "$BAND" = "5g" ]; then
                   uci set "wireless.radio${r}.band=5g"
+                  uci set "wireless.radio${r}.channel=36"
                   uci set "wireless.radio${r}.htmode=VHT80"
                   uci set "wireless.radio${r}.noscan=1"
                   uci set "wireless.radio${r}.su_beamformee=1"
@@ -526,6 +537,7 @@ jobs:
                   uci set "wireless.default_radio${r}.key=internetcepat"
               else
                   uci set "wireless.radio${r}.band=2g"
+                  uci set "wireless.radio${r}.channel=6"
                   uci set "wireless.radio${r}.htmode=HT20"
                   uci set "wireless.radio${r}.txpower=18"
                   uci set "wireless.radio${r}.legacy_rates=0"
@@ -571,7 +583,7 @@ jobs:
           bind :6054 -group gaming
 
           # ==========================================================
-          # ENGINE 1: DNS SUPER CEPAT & ANTI-BLOKIR (DEFAULT PORT 6053)
+          # ENGINE 1: DNS SUPER CEPAT & ANTI-BLOKIR MURNI DOH/DOT (PORT 6053)
           # ==========================================================
           server-https https://1.1.1.1/dns-query
           server-https https://1.0.0.1/dns-query
@@ -581,8 +593,6 @@ jobs:
           server-https https://8.8.8.8/dns-query
           server-tls 1.1.1.1:853
           server-tls 94.140.14.140:853
-          server 1.1.1.1
-          server 8.8.8.8
 
           # ==========================================================
           # ENGINE 2: ANYCAST JAKARTA IX / IIX GAMING (GROUP: gaming)
@@ -684,11 +694,11 @@ jobs:
                    package/base-files/files/usr/share/rpcd/acl.d \
                    package/base-files/files/www/luci-static/resources/view/nettraffic
 
-          # 1. /etc/config/nettraffic
+          # 1. /etc/config/nettraffic (Hemat CPU & Anti-Aus NAND Flash)
           cat <<'NT_CFG_EOF' > package/base-files/files/etc/config/nettraffic
           config settings 'settings'
-          	option interval '1'
-          	option save_interval '60'
+          	option interval '2'
+          	option save_interval '900'
           	option history '60'
           	option ports 'wan'
           NT_CFG_EOF
@@ -753,7 +763,7 @@ jobs:
           					cat "$STATUS_FILE"
           				else
           					cat <<'EOF'
-          {"ok":false,"error":"Monitor belum berjalan","wan_detected":false,"interfaces":[],"ifaces":[],"usb_found":false,"uplinks":[],"isp":null,"rx_rate":0,"tx_rate":0,"rx_total":0,"tx_total":0,"day_rx":0,"day_tx":0,"month_rx":0,"month_tx":0,"ports":[],"system":null,"history":[],"interval":1,"save_interval":60}
+          {"ok":false,"error":"Monitor belum berjalan","wan_detected":false,"interfaces":[],"ifaces":[],"usb_found":false,"uplinks":[],"isp":null,"rx_rate":0,"tx_rate":0,"rx_total":0,"tx_total":0,"day_rx":0,"day_tx":0,"month_rx":0,"month_tx":0,"ports":[],"system":null,"history":[],"interval":2,"save_interval":900}
           EOF
           				fi
           				;;
@@ -818,12 +828,12 @@ jobs:
           ISPCACHE_FILE="$RUN_DIR/isp.cache"
           PROBE_LOCK="$RUN_DIR/probe.lock"
 
-          INTERVAL=1
-          SAVE_INTERVAL=60
+          INTERVAL=2
+          SAVE_INTERVAL=900
           HISTORY_LEN=60
-          SYSINFO_INTERVAL=3
+          SYSINFO_INTERVAL=4
           PROBE_INTERVAL=10
-          DETECT_INTERVAL=5
+          DETECT_INTERVAL=6
           CONF_IFACES=""
           CONF_PORTS=""
           MON_DEVS=""
@@ -2861,21 +2871,21 @@ jobs:
           					el('div', { 'class': 'nt-chart-empty', 'data-k': 'chartEmpty' }, 'Menunggu data…')
           				]),
           				el('div', { 'class': 'nt-chart-foot' }, [
-          					el('span', {}, '1 menit terakhir (real-time 1 detik) • tersimpan permanen'),
+          					el('span', {}, '2 menit terakhir (real-time 2 detik) • tersimpan permanen'),
           					el('span', { 'data-k': 'updated' }, '—')
           				])
           			]),
           			el('div', { 'class': 'nt-section' }, [
           				el('div', { 'class': 'nt-section-head' }, [
           					el('h3', {}, 'Kondisi Router'),
-          					el('span', { 'class': 'nt-section-note' }, 'diperbarui tiap 3 detik')
+          					el('span', { 'class': 'nt-section-note' }, 'diperbarui tiap 4 detik')
           				]),
           				el('div', { 'class': 'nt-sys', 'data-k': 'sys' })
           			]),
           			el('div', { 'class': 'nt-footer' }, [
           				el('div', { 'class': 'nt-footer-info' }, [
           					el('div', { 'data-k': 'wanInfo' }, 'WAN: —'),
-          					el('div', { 'data-k': 'saveInfo' }, 'Data dan grafik disimpan otomatis ke flash.')
+          					el('div', { 'data-k': 'saveInfo' }, 'Data dan grafik disimpan otomatis ke flash (hemat NAND).')
           				])
           			])
           		]);
@@ -2947,7 +2957,7 @@ jobs:
           		}
 
           		this._pollFn = L.bind(this.refresh, this);
-          		poll.add(this._pollFn, 1);
+          		poll.add(this._pollFn, 2);
 
           		this._mountTimer = window.setTimeout(function() {
           			self.redrawAll();
@@ -3134,13 +3144,14 @@ jobs:
 
           		this.updateIfaces(s);
 
+          		var saveMin = Math.max(1, Math.round(num(s.save_interval || 900) / 60));
           		this.nodes.updated.textContent = num(s.time) ? 'Diperbarui ' + fmtTime(s.time) : '—';
           		this.nodes.wanInfo.textContent = (Array.isArray(s.interfaces) && s.interfaces.length)
           			? 'Uplink: ' + s.interfaces.join(', ')
           			: 'Uplink: tidak terdeteksi';
           		this.nodes.saveInfo.textContent = num(s.saved_at)
-          			? 'Tersimpan ' + fmtTime(s.saved_at) + ' • otomatis tiap ' + num(s.save_interval || 60) + ' detik.'
-          			: 'Data dan grafik disimpan otomatis tiap ' + num(s.save_interval || 60) + ' detik.';
+          			? 'Tersimpan ' + fmtTime(s.saved_at) + ' • otomatis tiap ' + saveMin + ' menit.'
+          			: 'Data dan grafik disimpan otomatis tiap ' + saveMin + ' menit (hemat NAND).';
 
           		this.nodes.live.classList.remove('offline');
           		this.nodes.liveText.textContent = 'Monitor aktif';
@@ -3659,11 +3670,11 @@ jobs:
           name: ImmortalWrt 25.12.2 ZTE E8820S Final Max Performance (Build #${{ github.run_number }})
           body: |
             Custom build final **ImmortalWrt ${{ inputs.branch }}** untuk **ZTE E8820S (BREED Layout HC5962)**:
-            - **Max Performance & Zero-Spike Latency:** Native Fullcone NAT, TCP BBR + `fq_codel` + DSCP EF Gaming QoS (`prio` + `u32`), 4-thread static IRQ/RPS/XPS balancer + hotplug auto-retune, & ZRAM 96MB (`vm.page-cluster=0`).
-            - **SmartDNS IX Peering:** Port `6053` (DoH/DoT anti-blokir) & Port `6054` (`fastest-ip` Anycast Jakarta IX khusus gaming).
-            - **Topologi Port:** Port fisik **WAN (biru)** masuk ke `br-lan` (`192.168.11.1`) sebagai LAN, sedangkan `lan1`–`lan4` (`wan1`–`wan4`), `wanusb`, `wwan`, & `wwan2` aktif di **MWAN3** dengan sticky session Gaming UDP, HTTPS TCP 443, & QUIC UDP 443.
-            - **Traffic Monitor v2:** Deteksi ISP (HTTPS), IP publik, latency/jitter/packet loss, per-WAN ping, serta monitoring 5 port fisik & seluruh interface.
-            - **WiFi Pro:** 2.4GHz `ImmortalWrt` (pass: `internet`) | 5GHz `ImmortalWrt-5GHZ` (pass: `internetcepat`) dengan LDPC, Beamforming, & `uapsd=0`.
+            - **Max Performance & Zero-Spike Latency:** Native Fullcone NAT, TCP BBR + `fq_codel` + DSCP EF Gaming QoS (`prio` + `u32`), `nf_conntrack_checksum=0`, 4-thread IRQ/RPS/XPS (`eth0` `0xe` + hotplug `l3_device` modem USB), & ZRAM 96MB (`vm.page-cluster=0`).
+            - **SmartDNS IX Peering:** Port `6053` (murni DoH/DoT terenkripsi anti-ISP hijack) & Port `6054` (`fastest-ip` Anycast Jakarta IX khusus gaming).
+            - **Topologi & Agregasi Penuh MWAN3:** Port fisik **WAN (biru)** masuk ke `br-lan` (`192.168.11.1`) sebagai LAN, sedangkan `lan1`–`lan4` (`wan1`–`wan4`), `wanusb`, `wwan`, & `wwan2` aktif di **MWAN3** dengan agregasi multi-koneksi penuh pada HTTPS TCP/QUIC 443 serta sticky session khusus Gaming UDP.
+            - **Traffic Monitor v2 (Hemat CPU & NAND):** Deteksi ISP (HTTPS), IP publik, latency/jitter/packet loss, per-WAN ping, serta monitoring 5 port fisik & seluruh interface (interval 2 detik, auto-save flash 15 menit).
+            - **WiFi Pro Non-DFS:** 2.4GHz `ImmortalWrt` (Ch `6`, pass: `internet`) | 5GHz `ImmortalWrt-5GHZ` (Ch `36` VHT80, pass: `internetcepat`) dengan LDPC, Beamforming, & `uapsd=0`.
             - **Login LuCI:** `root` / `indonesiaraya`.
             - **Auto Maintenance 03:00:** Pembersihan RAM, log, & cache otomatis setiap pukul `03:00` + NTP lokal Indonesia (`id.pool.ntp.org`).
           files: output/*
