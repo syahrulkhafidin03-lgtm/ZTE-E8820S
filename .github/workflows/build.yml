@@ -53,10 +53,11 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 300
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Free Disk Space
         run: |
@@ -3642,7 +3643,7 @@ jobs:
           echo "release_name=ImmortalWrt ZTE E8820S ${{ inputs.repo_branch }} ($(date +'%Y.%m.%d'))" >> "$GITHUB_OUTPUT"
 
       - name: Publish to GitHub Releases
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v2.6.1
         with:
           tag_name: ${{ steps.tag.outputs.release_tag }}
           name: ${{ steps.tag.outputs.release_name }}
