@@ -1,0 +1,1492 @@
+#!/bin/sh
+# nettrafd - small persistent WAN traffic monitor for LuCI.
+
+PATH="${NETTRAFFIC_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
+export PATH
+
+umask 022
+
+STATE_DIR="${NETTRAFFIC_STATE_DIR:-/etc/nettraffic}"
+RUN_DIR="${NETTRAFFIC_RUN_DIR:-/var/run/nettraffic}"
+SYS_NET="${NETTRAFFIC_SYS_CLASS_NET:-/sys/class/net}"
+UPTIME_FILE="${NETTRAFFIC_UPTIME_FILE:-/proc/uptime}"
+
+STATE_FILE="$STATE_DIR/state"
+DEVFILE="$RUN_DIR/devices"
+PORTS_FILE="$RUN_DIR/ports"
+STATUS_FILE="$RUN_DIR/status.json"
+PIDFILE="$RUN_DIR/pid"
+HISTFILE="$RUN_DIR/history"
+HIST_STATE_FILE="$STATE_DIR/history"
+IFHIST_DIR="$RUN_DIR/ifhist"
+IFHIST_STATE_DIR="$STATE_DIR/ifhist"
+RATES_FILE="$RUN_DIR/rates"
+WANINFO_FILE="$RUN_DIR/waninfo"
+SYSINFO_FILE="$RUN_DIR/system.json"
+LONGHIST_FILE="$STATE_DIR/longhist"
+QUALITY_FILE="$RUN_DIR/quality.log"
+CLIENTS_FILE="$RUN_DIR/clients.json"
+HEALTH_FILE="$RUN_DIR/health.json"
+ALERTS_FILE="$STATE_DIR/alerts.log"
+
+INTERVAL=2
+SAVE_INTERVAL=60
+HISTORY_LEN=60
+SYSINFO_INTERVAL=10
+QUALITY_INTERVAL=30
+QUALITY_TARGET="1.1.1.1"
+LONGHIST_MAX=10080
+HEALTH_INTERVAL=30
+DNS_INTERVAL=60
+CONF_IFACES=""
+CONF_PORTS=""
+MON_DEVS=""
+USB_DEVS=""
+
+log() {
+	logger -t nettraf "$*" 2>/dev/null || true
+}
+
+is_uint() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+is_num() {
+	case "$1" in
+		''|*[!0-9.]*) return 1 ;;
+		*.*.*) return 1 ;;
+	esac
+	return 0
+}
+
+read_uptime() {
+	UPTIME=""
+	if [ -r "$UPTIME_FILE" ]; then
+		read -r UPTIME _ < "$UPTIME_FILE" 2>/dev/null || true
+	fi
+	case "$UPTIME" in
+		''|*[!0-9.]*) UPTIME="$(date +%s)" ;;
+	esac
+}
+
+is_later_date() {
+	[ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ] || return 1
+	[ "$(printf '%s\n%s\n' "$1" "$2" | sort | tail -n 1)" = "$1" ]
+}
+
+is_plausible_date() {
+	case "$1" in
+		20[2-9][0-9]-*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+uci_get() {
+	uci -q get "nettraffic.settings.$1" 2>/dev/null
+}
+
+load_config() {
+	_v="$(uci_get interval)"
+	is_uint "$_v" && [ "$_v" -ge 1 ] && [ "$_v" -le 60 ] && INTERVAL="$_v"
+
+	_v="$(uci_get save_interval)"
+	is_uint "$_v" && [ "$_v" -ge 15 ] && [ "$_v" -le 3600 ] && SAVE_INTERVAL="$_v"
+
+	_v="$(uci_get history)"
+	is_uint "$_v" && [ "$_v" -ge 20 ] && [ "$_v" -le 300 ] && HISTORY_LEN="$_v"
+
+	_v="$(uci_get quality_interval)"
+	is_uint "$_v" && [ "$_v" -ge 10 ] && [ "$_v" -le 600 ] && QUALITY_INTERVAL="$_v"
+
+	_v="$(uci_get quality_target)"
+	case "$_v" in
+		''|*[!A-Za-z0-9.:-]*) ;;
+		*) QUALITY_TARGET="$_v" ;;
+	esac
+
+	_v="$(uci_get health_interval)"
+	is_uint "$_v" && [ "$_v" -ge 10 ] && [ "$_v" -le 600 ] && HEALTH_INTERVAL="$_v"
+
+	_v="$(uci_get dns_interval)"
+	is_uint "$_v" && [ "$_v" -ge 30 ] && [ "$_v" -le 600 ] && DNS_INTERVAL="$_v"
+
+	_v="$(uci_get interfaces)"
+	[ -n "$_v" ] && CONF_IFACES="$_v"
+
+	_v="$(uci_get ports)"
+	[ -n "$_v" ] && CONF_PORTS="$_v"
+
+	[ -n "$NETTRAFFIC_INTERVAL" ] && INTERVAL="$NETTRAFFIC_INTERVAL"
+	[ -n "$NETTRAFFIC_INTERFACES" ] && CONF_IFACES="$NETTRAFFIC_INTERFACES"
+	[ -n "$NETTRAFFIC_PORTS" ] && CONF_PORTS="$NETTRAFFIC_PORTS"
+}
+
+add_wan() {
+	_d="$1"
+	[ -n "$_d" ] || return 0
+	[ -d "$SYS_NET/$_d" ] || return 0
+	case " $WAN_DEVS " in
+		*" $_d "*) return 0 ;;
+	esac
+	WAN_DEVS="$WAN_DEVS $_d"
+}
+
+detect_wan() {
+	WAN_DEVS=""
+
+	if [ -n "$CONF_IFACES" ]; then
+		for _d in $CONF_IFACES; do
+			add_wan "$_d"
+		done
+		return 0
+	fi
+
+	if command -v ip >/dev/null 2>&1; then
+		_devs="$(ip route show default 2>/dev/null | \
+			awk '{ for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); break } }')"
+		for _d in $_devs; do
+			add_wan "$_d"
+		done
+	fi
+
+	if command -v ubus >/dev/null 2>&1; then
+		for _if in wan wan6 wan_6 wan1 wan2 wan3 wan4 wanusb wwan wwan2; do
+			_l3="$(ubus call "network.interface.$_if" status 2>/dev/null | \
+				sed -n 's/.*"l3_device"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | \
+				head -n 1)"
+			add_wan "$_l3"
+		done
+	fi
+
+	if [ -z "$WAN_DEVS" ] && command -v uci >/dev/null 2>&1; then
+		for _if in wan wan6 wan1 wan2 wan3 wan4 wanusb wwan wwan2; do
+			_proto="$(uci -q get "network.$_if.proto" 2>/dev/null)"
+			if [ "$_proto" = "pppoe" ]; then
+				add_wan pppoe-wan
+			else
+				_d="$(uci -q get "network.$_if.device" 2>/dev/null)"
+				[ -n "$_d" ] || _d="$(uci -q get "network.$_if.ifname" 2>/dev/null)"
+				add_wan "$_d"
+			fi
+		done
+	fi
+}
+
+add_mon() {
+	_d="$1"
+	[ -n "$_d" ] || return 0
+	[ -d "$SYS_NET/$_d" ] || return 0
+	case " $MON_DEVS " in
+		*" $_d "*) return 0 ;;
+	esac
+	MON_DEVS="$MON_DEVS $_d"
+}
+
+is_wan_dev() {
+	case " $WAN_DEVS " in
+		*" $1 "*) return 0 ;;
+	esac
+	return 1
+}
+
+is_usb_dev() {
+	case " $USB_DEVS " in
+		*" $1 "*) return 0 ;;
+	esac
+	return 1
+}
+
+detect_usb() {
+	USB_DEVS=""
+	for _p in "$SYS_NET"/*; do
+		[ -d "$_p" ] || continue
+		_d="${_p##*/}"
+		case "$_d" in
+			lo|phy*|wlan*|'') continue ;;
+		esac
+		_usb=0
+		case "$_d" in
+			usb*|wwan*|rndis*) _usb=1 ;;
+		esac
+		if [ "$_usb" = 0 ] && [ -e "$_p/device" ]; then
+			_real="$(readlink -f "$_p/device" 2>/dev/null)"
+			case "$_real" in
+				*/usb*) _usb=1 ;;
+			esac
+		fi
+		[ "$_usb" = 1 ] || continue
+		USB_DEVS="$USB_DEVS $_d"
+	done
+	USB_DEVS="${USB_DEVS# }"
+}
+
+detect_monitors() {
+	MON_DEVS=""
+	for _n in 1 2 3 4; do
+		add_mon "lan$_n"
+	done
+	for _d in $CONF_PORTS; do
+		add_mon "$_d"
+	done
+	add_mon br-lan
+	detect_usb
+	for _d in $USB_DEVS; do
+		add_mon "$_d"
+	done
+	for _d in $WAN_DEVS; do
+		add_mon "$_d"
+	done
+	MON_DEVS="${MON_DEVS# }"
+}
+
+read_bytes() {
+	R_RX=0
+	R_TX=0
+	read -r R_RX < "$SYS_NET/$1/statistics/rx_bytes" 2>/dev/null || true
+	read -r R_TX < "$SYS_NET/$1/statistics/tx_bytes" 2>/dev/null || true
+	is_uint "$R_RX" || R_RX=0
+	is_uint "$R_TX" || R_TX=0
+}
+
+get_dev() {
+	[ -s "$DEVFILE" ] || return 1
+	while IFS='|' read -r _d _tr _tt _lr _lt; do
+		[ -n "$_d" ] || continue
+		if [ "$_d" = "$1" ]; then
+			printf '%s %s %s %s\n' "$_tr" "$_tt" "$_lr" "$_lt"
+			return 0
+		fi
+	done < "$DEVFILE"
+	return 1
+}
+
+put_dev() {
+	_tmp="$DEVFILE.$$.tmp"
+	_found=0
+	[ -f "$DEVFILE" ] || : > "$DEVFILE"
+	while IFS='|' read -r _d _tr _tt _lr _lt; do
+		[ -n "$_d" ] || continue
+		if [ "$_d" = "$1" ]; then
+			printf '%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" "$5"
+			_found=1
+		else
+			printf '%s|%s|%s|%s|%s\n' "$_d" "$_tr" "$_tt" "$_lr" "$_lt"
+		fi
+	done < "$DEVFILE" > "$_tmp"
+	[ "$_found" -eq 0 ] && printf '%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" "$5" >> "$_tmp"
+	mv -f "$_tmp" "$DEVFILE"
+}
+
+sum_devices() {
+	[ -s "$DEVFILE" ] || return 0
+	TOTAL_RX=0
+	TOTAL_TX=0
+	while IFS='|' read -r _d _tr _tt _lr _lt; do
+		[ -n "$_d" ] || continue
+		is_wan_dev "$_d" || continue
+		is_uint "$_tr" || _tr=0
+		is_uint "$_tt" || _tt=0
+		TOTAL_RX=$((TOTAL_RX + _tr))
+		TOTAL_TX=$((TOTAL_TX + _tt))
+	done < "$DEVFILE"
+}
+
+check_periods() {
+	_day="$(date +%Y-%m-%d 2>/dev/null)"
+	_month="${_day%-*}"
+
+	if is_plausible_date "$_day"; then
+		if [ -z "$DAY" ]; then
+			DAY="$_day"
+		elif is_later_date "$_day" "$DAY"; then
+			DAY="$_day"
+			DAY_RX=0
+			DAY_TX=0
+		fi
+	fi
+
+	if is_plausible_date "$_month"; then
+		if [ -z "$MONTH" ]; then
+			MONTH="$_month"
+		elif is_later_date "$_month" "$MONTH"; then
+			MONTH="$_month"
+			MONTH_RX=0
+			MONTH_TX=0
+		fi
+	fi
+}
+
+load_state() {
+	[ -f "$STATE_FILE" ] || return 0
+	[ -f "$DEVFILE" ] && : > "$DEVFILE"
+
+	while IFS= read -r _line; do
+		case "$_line" in
+			total_rx=*) TOTAL_RX="${_line#*=}" ;;
+			total_tx=*) TOTAL_TX="${_line#*=}" ;;
+			saved_at=*) SAVED_AT="${_line#*=}" ;;
+			day=*) DAY="${_line#*=}" ;;
+			day_rx=*) DAY_RX="${_line#*=}" ;;
+			day_tx=*) DAY_TX="${_line#*=}" ;;
+			month=*) MONTH="${_line#*=}" ;;
+			month_rx=*) MONTH_RX="${_line#*=}" ;;
+			month_tx=*) MONTH_TX="${_line#*=}" ;;
+			dev\|*) printf '%s\n' "${_line#dev|}" >> "$DEVFILE" ;;
+		esac
+	done < "$STATE_FILE"
+
+	is_uint "$TOTAL_RX" || TOTAL_RX=0
+	is_uint "$TOTAL_TX" || TOTAL_TX=0
+	is_uint "$DAY_RX" || DAY_RX=0
+	is_uint "$DAY_TX" || DAY_TX=0
+	is_uint "$MONTH_RX" || MONTH_RX=0
+	is_uint "$MONTH_TX" || MONTH_TX=0
+	is_uint "$SAVED_AT" || SAVED_AT=0
+}
+
+save_state() {
+	_now="$(date +%s)"
+	_tmp="$STATE_FILE.$$.tmp"
+	{
+		printf 'version=1\n'
+		printf 'saved_at=%s\n' "$_now"
+		printf 'total_rx=%s\n' "$TOTAL_RX"
+		printf 'total_tx=%s\n' "$TOTAL_TX"
+		printf 'day=%s\n' "$DAY"
+		printf 'day_rx=%s\n' "$DAY_RX"
+		printf 'day_tx=%s\n' "$DAY_TX"
+		printf 'month=%s\n' "$MONTH"
+		printf 'month_rx=%s\n' "$MONTH_RX"
+		printf 'month_tx=%s\n' "$MONTH_TX"
+		if [ -s "$DEVFILE" ]; then
+			while IFS='|' read -r _d _tr _tt _lr _lt; do
+				[ -n "$_d" ] || continue
+				printf 'dev|%s|%s|%s|%s|%s\n' "$_d" "$_tr" "$_tt" "$_lr" "$_lt"
+			done < "$DEVFILE"
+		fi
+	} > "$_tmp" || {
+		rm -f "$_tmp"
+		return 1
+	}
+	mv -f "$_tmp" "$STATE_FILE" || {
+		rm -f "$_tmp"
+		return 1
+	}
+	persist_history
+	sync 2>/dev/null || true
+	SAVED_AT="$_now"
+}
+
+restore_history() {
+	mkdir -p "$IFHIST_DIR" "$IFHIST_STATE_DIR" 2>/dev/null || true
+	if [ -s "$HIST_STATE_FILE" ]; then
+		tail -n "$HISTORY_LEN" "$HIST_STATE_FILE" > "$HISTFILE" 2>/dev/null || true
+	fi
+	for _f in "$IFHIST_STATE_DIR"/*; do
+		[ -f "$_f" ] || continue
+		_n="${_f##*/}"
+		tail -n "$HISTORY_LEN" "$_f" > "$IFHIST_DIR/$_n" 2>/dev/null || true
+	done
+}
+
+persist_history() {
+	[ -f "$HISTFILE" ] || : > "$HISTFILE"
+	_tmp="$HIST_STATE_FILE.$$.tmp"
+	if cp -f "$HISTFILE" "$_tmp" 2>/dev/null; then
+		mv -f "$_tmp" "$HIST_STATE_FILE" 2>/dev/null || rm -f "$_tmp"
+	fi
+	mkdir -p "$IFHIST_STATE_DIR" 2>/dev/null || return 0
+	for _f in "$IFHIST_DIR"/*; do
+		[ -f "$_f" ] || continue
+		_n="${_f##*/}"
+		_tmp="$IFHIST_STATE_DIR/$_n.$$.tmp"
+		if cp -f "$_f" "$_tmp" 2>/dev/null; then
+			mv -f "$_tmp" "$IFHIST_STATE_DIR/$_n" 2>/dev/null || rm -f "$_tmp"
+		fi
+	done
+}
+
+append_hist() {
+	[ -n "$1" ] || return 0
+	printf '%s %s\n' "$2" "$3" >> "$1" 2>/dev/null || return 0
+	_tmp="$1.$$.tmp"
+	tail -n "$HISTORY_LEN" "$1" > "$_tmp" 2>/dev/null && mv -f "$_tmp" "$1" || rm -f "$_tmp"
+}
+
+json_history() {
+	[ -s "$1" ] || { printf '[]'; return 0; }
+	awk 'BEGIN { printf "[" } { printf "%s[%s,%s]", (NR > 1 ? "," : ""), ($1 + 0), ($2 + 0) } END { printf "]" }' "$1" 2>/dev/null
+}
+
+port_add() {
+	_label="$1"
+	_dev="$2"
+	_file="$3"
+
+	_carrier=""
+	_oper=""
+	_speed=""
+	_duplex=""
+	read -r _carrier < "$SYS_NET/$_dev/carrier" 2>/dev/null || true
+	read -r _oper < "$SYS_NET/$_dev/operstate" 2>/dev/null || true
+	read -r _speed < "$SYS_NET/$_dev/speed" 2>/dev/null || true
+	read -r _duplex < "$SYS_NET/$_dev/duplex" 2>/dev/null || true
+
+	_up=0
+	if [ "$_carrier" = "1" ] || [ "$_oper" = "up" ]; then
+		_up=1
+	fi
+	is_uint "$_speed" || _speed=0
+	case "$_duplex" in
+		full|half|unknown) ;;
+		*) _duplex="" ;;
+	esac
+
+	printf '%s|%s|%s|%s|%s\n' "$_label" "$_dev" "$_up" "$_speed" "$_duplex" >> "$_file"
+}
+
+collect_swconfig() {
+	_file="$1"
+	command -v swconfig >/dev/null 2>&1 || return 1
+
+	_sw="$(swconfig list 2>/dev/null | sed -n 's/.*\(switch[0-9][0-9]*\).*/\1/p' | head -n 1)"
+	[ -n "$_sw" ] || _sw=switch0
+	_out="$(swconfig dev "$_sw" show 2>/dev/null)"
+	[ -n "$_out" ] || return 1
+
+	_info="$RUN_DIR/swports"
+	printf '%s\n' "$_out" | awk '
+		/^Port [0-9]+:/ { p = $2; sub(/:$/, "", p); next }
+		/link:/ {
+			up = ($0 ~ /link:up/) ? 1 : 0
+			sp = 0
+			if (match($0, /speed:[0-9]+/))
+				sp = substr($0, RSTART + 6, RLENGTH - 6)
+			dup = ""
+			if ($0 ~ /full-duplex/) dup = "full"
+			else if ($0 ~ /half-duplex/) dup = "half"
+			if (p != "")
+				print p "|" up "|" sp "|" dup
+		}
+	' > "$_info"
+
+	_members="$(printf '%s\n' "$_out" | awk '
+		/^VLAN 1:/ { f = 1; next }
+		f && /ports:/ { sub(/^[ \t]*ports:[ \t]*/, ""); print; exit }
+	')"
+	[ -n "$_members" ] || _members="$(awk -F'|' '{ print $1 }' "$_info" | tr '\n' ' ')"
+
+	_n=1
+	for _p in $_members; do
+		case "$_p" in
+			*t) continue ;;
+		esac
+		_p="${_p%\*}"
+		_line="$(awk -F'|' -v p="$_p" '$1 == p { print $2 "|" $3 "|" $4; exit }' "$_info")"
+		[ -n "$_line" ] || continue
+		_up="${_line%%|*}"
+		_rest="${_line#*|}"
+		_speed="${_rest%%|*}"
+		_dup="${_rest#*|}"
+		printf 'LAN %s|switch%s/%s|%s|%s|%s\n' \
+			"$_n" "$_sw" "$_p" "$_up" "$_speed" "$_dup" >> "$_file"
+		_n=$((_n + 1))
+		[ "$_n" -gt 4 ] && break
+	done
+}
+
+add_ports_from_list() {
+	_list="$1"
+	_file="$2"
+	_n=1
+
+	for _dev in $_list; do
+		case "$_dev" in
+			wan*|wlan*|phy*|bat*|mesh*|vxlan*|tun*|tap*|br-*|lo|'')
+				continue
+				;;
+		esac
+		[ -d "$SYS_NET/$_dev" ] || continue
+		port_add "LAN $_n" "$_dev" "$_file"
+		_n=$((_n + 1))
+		[ "$_n" -gt 4 ] && break
+	done
+}
+
+collect_named_ports() {
+	_file="$1"
+	_list=""
+
+	if command -v ubus >/dev/null 2>&1; then
+		_out="$(ubus call network.device status '{"name":"br-lan"}' 2>/dev/null)"
+		_list="$(printf '%s\n' "$_out" | \
+			sed -n 's/.*"bridge-members"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' | \
+			tr ',' '\n' | sed 's/[][",:{}]//g')"
+	fi
+
+	add_ports_from_list "$_list" "$_file"
+
+	_n="$(awk 'END { print NR }' "$_file" 2>/dev/null)"
+	if { ! is_uint "$_n" || [ "$_n" -eq 0 ]; } && \
+	   command -v jsonfilter >/dev/null 2>&1 && [ -r /etc/board.json ]; then
+		_list="$(jsonfilter -i /etc/board.json -e '@.network.lan.ports[*]' 2>/dev/null)"
+		add_ports_from_list "$_list" "$_file"
+	fi
+}
+
+collect_ports() {
+	_tmp="$PORTS_FILE.$$.tmp"
+	: > "$_tmp"
+
+	_count=0
+	if [ -n "$CONF_PORTS" ]; then
+		_n=1
+		for _dev in $CONF_PORTS; do
+			port_add "LAN $_n" "$_dev" "$_tmp"
+			_n=$((_n + 1))
+			_count=$((_count + 1))
+		done
+	else
+		for _n in 1 2 3 4; do
+			_dev="lan$_n"
+			if [ -d "$SYS_NET/$_dev" ]; then
+				port_add "LAN $_n" "$_dev" "$_tmp"
+				_count=$((_count + 1))
+			fi
+		done
+		if [ "$_count" -eq 0 ]; then
+			collect_named_ports "$_tmp"
+			_count="$(awk 'END { print NR }' "$_tmp" 2>/dev/null)"
+			is_uint "$_count" || _count=0
+		fi
+		if [ "$_count" -eq 0 ]; then
+			collect_swconfig "$_tmp"
+		fi
+	fi
+
+	mv -f "$_tmp" "$PORTS_FILE"
+}
+
+get_rate() {
+	[ -s "$RATES_FILE" ] || { printf '0 0\n'; return 0; }
+	while IFS='|' read -r _rd _rr _rt; do
+		[ -n "$_rd" ] || continue
+		if [ "$_rd" = "$1" ]; then
+			is_num "$_rr" || _rr=0
+			is_num "$_rt" || _rt=0
+			printf '%s %s\n' "$_rr" "$_rt"
+			return 0
+		fi
+	done < "$RATES_FILE"
+	printf '0 0\n'
+}
+
+collect_wan_info() {
+	_tmp="$WANINFO_FILE.$$.tmp"
+	: > "$_tmp"
+	if command -v ip >/dev/null 2>&1; then
+		ip route show default 2>/dev/null | awk '
+			{
+				dev = ""; gw = ""; met = 9999
+				for (i = 1; i <= NF; i++) {
+					if ($i == "via") gw = $(i + 1)
+					else if ($i == "dev") dev = $(i + 1)
+					else if ($i == "metric") met = $(i + 1)
+				}
+				if (dev == "") next
+				if (met !~ /^[0-9]+$/) met = 9999
+				if (!(dev in best) || met + 0 < best[dev] + 0) {
+					best[dev] = met
+					gwf[dev] = gw
+				}
+			}
+			END {
+				for (d in best)
+					printf "%s|%s|%s\n", d, gwf[d], best[d]
+			}
+		' > "$_tmp"
+	fi
+	mv -f "$_tmp" "$WANINFO_FILE"
+}
+
+collect_system() {
+	_load1=0; _load5=0; _load15=0
+	if [ -r /proc/loadavg ]; then
+		read -r _load1 _load5 _load15 _rest < /proc/loadavg 2>/dev/null || true
+	fi
+	is_num "$_load1" || _load1=0
+	is_num "$_load5" || _load5=0
+	is_num "$_load15" || _load15=0
+
+	_mem_total=0; _mem_avail=0; _mem_free=0; _mem_buff=0; _mem_cache=0
+	if [ -r /proc/meminfo ]; then
+		while read -r _k _v _u; do
+			case "$_k" in
+				MemTotal:) _mem_total="$_v" ;;
+				MemAvailable:) _mem_avail="$_v" ;;
+				MemFree:) _mem_free="$_v" ;;
+				Buffers:) _mem_buff="$_v" ;;
+				Cached:) _mem_cache="$_v" ;;
+			esac
+		done < /proc/meminfo
+	fi
+	is_uint "$_mem_total" || _mem_total=0
+	is_uint "$_mem_avail" || _mem_avail=0
+	if [ "$_mem_avail" -eq 0 ]; then
+		is_uint "$_mem_free" || _mem_free=0
+		is_uint "$_mem_buff" || _mem_buff=0
+		is_uint "$_mem_cache" || _mem_cache=0
+		_mem_avail=$((_mem_free + _mem_buff + _mem_cache))
+	fi
+	_mem_used=$((_mem_total - _mem_avail))
+	[ "$_mem_used" -lt 0 ] && _mem_used=0
+	_mem_pct=0
+	[ "$_mem_total" -gt 0 ] && _mem_pct=$((_mem_used * 100 / _mem_total))
+
+	_temp=""
+	for _f in /sys/class/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp1_input; do
+		[ -r "$_f" ] || continue
+		read -r _v < "$_f" 2>/dev/null || continue
+		is_uint "$_v" || continue
+		[ "$_v" -gt 0 ] || continue
+		_temp="$_v"
+		break
+	done
+	_temp_c="null"
+	if is_uint "$_temp"; then
+		if [ "$_temp" -ge 1000 ]; then
+			_temp_c="$(awk -v v="$_temp" 'BEGIN { printf "%.1f", v / 1000 }')"
+		else
+			_temp_c="$_temp"
+		fi
+	fi
+
+	_flash_line="$(df -k /overlay 2>/dev/null | awk 'NR == 2 { gsub(/%/, "", $5); print $2, $3, $4, $5 }')"
+	[ -n "$_flash_line" ] || \
+		_flash_line="$(df -k / 2>/dev/null | awk 'NR == 2 { gsub(/%/, "", $5); print $2, $3, $4, $5 }')"
+	_flash_total=0; _flash_used=0; _flash_pct=0
+	set -- $_flash_line
+	[ -n "$1" ] && _flash_total="$1"
+	[ -n "$2" ] && _flash_used="$2"
+	[ -n "$4" ] && _flash_pct="$4"
+	is_uint "$_flash_total" || _flash_total=0
+	is_uint "$_flash_used" || _flash_used=0
+	is_uint "$_flash_pct" || _flash_pct=0
+
+	_wifi_clients=0
+	_wifi_ifaces=""
+	_wifi_available=false
+	if command -v iw >/dev/null 2>&1; then
+		_wifi_available=true
+		for _w in $(iw dev 2>/dev/null | awk '/Interface/ { print $2 }'); do
+			_c="$(iw dev "$_w" station dump 2>/dev/null | grep -c '^Station')"
+			is_uint "$_c" || _c=0
+			_wifi_clients=$((_wifi_clients + _c))
+			[ -n "$_wifi_ifaces" ] && _wifi_ifaces="$_wifi_ifaces, "
+			_wifi_ifaces="$_wifi_ifaces\"$_w\""
+		done
+	fi
+
+	_ct_count=0
+	_ct_max=0
+	[ -r /proc/net/nf_conntrack ] && _ct_count="$(wc -l < /proc/net/nf_conntrack 2>/dev/null | tr -d ' ')"
+	_ct_max="$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null | tr -d ' ')"
+	is_uint "$_ct_count" || _ct_count=0
+	is_uint "$_ct_max" || _ct_max=0
+
+	_tmp="$SYSINFO_FILE.$$.tmp"
+	printf '{"load": [%s, %s, %s], "mem_total_kb": %s, "mem_used_kb": %s, "mem_percent": %s, "temp_c": %s, "flash_total_kb": %s, "flash_used_kb": %s, "flash_percent": %s, "wifi_clients": %s, "wifi_available": %s, "wifi_ifaces": [%s], "conntrack": %s, "conntrack_max": %s}\n' \
+		"$_load1" "$_load5" "$_load15" \
+		"$_mem_total" "$_mem_used" "$_mem_pct" \
+		"$_temp_c" \
+		"$_flash_total" "$_flash_used" "$_flash_pct" \
+		"$_wifi_clients" "$_wifi_available" "$_wifi_ifaces" "$_ct_count" "$_ct_max" > "$_tmp" || {
+		rm -f "$_tmp"
+		return 1
+	}
+	mv -f "$_tmp" "$SYSINFO_FILE"
+}
+
+probe_ping() {
+	PING_AVG=0
+	PING_LOSS=100
+	_out="$(ping -c 3 -W 1 -q "$1" 2>/dev/null)"
+	[ -n "$_out" ] || return 0
+	_avg="$(printf '%s\n' "$_out" | sed -n 's/.*round-trip min\/avg\/max = [0-9.]*\/\([0-9.]*\)\/.*/\1/p' | head -n 1)"
+	is_num "$_avg" && PING_AVG="$_avg"
+	_loss="$(printf '%s\n' "$_out" | sed -n 's/.* \([0-9][0-9]*\)% packet loss.*/\1/p' | head -n 1)"
+	is_uint "$_loss" && PING_LOSS="$_loss"
+}
+
+collect_quality() {
+	_gwq="$(ip route show default 2>/dev/null | awk 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "via") { print $(i + 1); exit } }')"
+	[ -n "$_gwq" ] || _gwq="192.168.18.1"
+	probe_ping "$_gwq"
+	_gw_avg="$PING_AVG"
+	_gw_loss="$PING_LOSS"
+	probe_ping "$QUALITY_TARGET"
+	_in_avg="$PING_AVG"
+	_in_loss="$PING_LOSS"
+	printf '%s %s %s %s %s\n' "$(date +%s)" "$_gw_avg" "$_gw_loss" "$_in_avg" "$_in_loss" >> "$QUALITY_FILE" 2>/dev/null || return 0
+	_tmpq="$QUALITY_FILE.$$.tmp"
+	tail -n 240 "$QUALITY_FILE" > "$_tmpq" 2>/dev/null && mv -f "$_tmpq" "$QUALITY_FILE" || rm -f "$_tmpq"
+}
+
+json_quality() {
+	_last="$(tail -n 1 "$QUALITY_FILE" 2>/dev/null)"
+	set -- $_last
+	_ts="${1:-0}"
+	_gwv="${2:-0}"
+	_gwl="${3:-100}"
+	_inv="${4:-0}"
+	_inl="${5:-100}"
+	is_uint "$_ts" || _ts=0
+	is_num "$_gwv" || _gwv=0
+	is_uint "$_gwl" || _gwl=100
+	is_num "$_inv" || _inv=0
+	is_uint "$_inl" || _inl=100
+	_qhist="$(awk 'BEGIN { printf "[" } { printf "%s[%s,%s]", (NR > 1 ? "," : ""), ($2 + 0), ($4 + 0) } END { printf "]" }' "$QUALITY_FILE" 2>/dev/null)"
+	[ -n "$_qhist" ] || _qhist="[]"
+	printf '{"gw_avg":%s,"gw_loss":%s,"inet_avg":%s,"inet_loss":%s,"target":"%s","updated":%s,"history":%s}' "$_gwv" "$_gwl" "$_inv" "$_inl" "$QUALITY_TARGET" "$_ts" "$_qhist"
+}
+
+json_long_history() {
+	[ -s "$LONGHIST_FILE" ] || { printf '[]'; return 0; }
+	tail -n 1440 "$LONGHIST_FILE" 2>/dev/null | awk 'BEGIN { printf "[" } { printf "%s[%s,%s,%s]", (NR > 1 ? "," : ""), ($1 + 0), ($2 + 0), ($3 + 0) } END { printf "]" }'
+}
+
+collect_clients() {
+	_tmpc="$CLIENTS_FILE.$$.tmp"
+	_nowc="$(date +%s)"
+	_ndsraw="$RUN_DIR/.nds.raw"
+	_ndsnorm="$RUN_DIR/.nds.norm"
+	_seen="$RUN_DIR/.clients.seen"
+	: > "$_seen"
+	: > "$_ndsraw"
+	: > "$_ndsnorm"
+	if command -v ndsctl >/dev/null 2>&1; then
+		run_timeout 3 ndsctl clients > "$_ndsraw" 2>/dev/null || true
+		awk '
+			/^mac=/ { mac = substr($0, 5) }
+			/^ip=/ { ip = substr($0, 4) }
+			/^downloaded=/ { down = substr($0, 12) }
+			/^uploaded=/ { up = substr($0, 10) }
+			/^duration=/ { dur = substr($0, 10) }
+			/^state=/ { st = substr($0, 7) }
+			/^$/ { if (mac != "") { printf "%s|%s|%s|%s|%s|%s\n", tolower(mac), ip, down, up, dur, st; mac = ""; ip = ""; down = 0; up = 0; dur = 0; st = "" } }
+			END { if (mac != "") printf "%s|%s|%s|%s|%s|%s\n", tolower(mac), ip, down, up, dur, st }
+		' "$_ndsraw" > "$_ndsnorm" 2>/dev/null || true
+	fi
+	{
+		printf '['
+		_nc=0
+		if [ -r /tmp/dhcp.leases ]; then
+			while read -r _expc _macc _ipc _hostc _restc; do
+				case "$_expc" in
+					''|*[!0-9]*) continue ;;
+				esac
+				[ "$_expc" -gt "$_nowc" ] || continue
+				_nc=$((_nc + 1))
+				[ "$_nc" -le 32 ] || break
+				_hostc="$(printf '%s' "$_hostc" | tr -cd 'A-Za-z0-9._-')"
+				[ -n "$_hostc" ] || _hostc='-'
+				_lmac="$(printf '%s' "$_macc" | tr 'A-F' 'a-f')"
+				printf '%s\n' "$_lmac" >> "$_seen"
+				_bdownkb=0; _bupkb=0; _durc=0; _stc=""
+				_ndsline=""
+				[ -s "$_ndsnorm" ] && _ndsline="$(grep -i "^${_lmac}|" "$_ndsnorm" 2>/dev/null | head -n 1)"
+				if [ -n "$_ndsline" ]; then
+					_bdownkb="$(printf '%s' "$_ndsline" | cut -d'|' -f3)"
+					_bupkb="$(printf '%s' "$_ndsline" | cut -d'|' -f4)"
+					_durc="$(printf '%s' "$_ndsline" | cut -d'|' -f5)"
+					_stc="$(printf '%s' "$_ndsline" | cut -d'|' -f6 | tr -cd 'A-Za-z')"
+					is_uint "$_bdownkb" || _bdownkb=0
+					is_uint "$_bupkb" || _bupkb=0
+					is_uint "$_durc" || _durc=0
+				fi
+				case "$_ipc" in
+					10.50.*) _zonec="voucher" ;;
+					*) _zonec="lan" ;;
+				esac
+				[ "$_nc" -gt 1 ] && printf ','
+				printf '{"mac":"%s","ip":"%s","hostname":"%s","bytes_down":%s,"bytes_up":%s,"session_sec":%s,"state":"%s","zone":"%s"}' "$_macc" "$_ipc" "$_hostc" $((_bdownkb * 1024)) $((_bupkb * 1024)) "$_durc" "$_stc" "$_zonec"
+			done < /tmp/dhcp.leases
+		fi
+		if [ -s "$_ndsnorm" ]; then
+			while IFS='|' read -r _m2 _i2 _d2 _u2 _dur2 _st2; do
+				[ -n "$_m2" ] || continue
+				case "$_m2" in
+					*[!A-Za-z0-9:-]*) continue ;;
+				esac
+				if grep -qi "^${_m2}$" "$_seen" 2>/dev/null; then
+					continue
+				fi
+				is_uint "$_d2" || _d2=0
+				is_uint "$_u2" || _u2=0
+				is_uint "$_dur2" || _dur2=0
+				_st2="$(printf '%s' "$_st2" | tr -cd 'A-Za-z')"
+				_nc=$((_nc + 1))
+				[ "$_nc" -gt 1 ] && printf ','
+				printf '{"mac":"%s","ip":"%s","hostname":"-","bytes_down":%s,"bytes_up":%s,"session_sec":%s,"state":"%s","zone":"voucher"}' "$_m2" "$_i2" $((_d2 * 1024)) $((_u2 * 1024)) "$_dur2" "$_st2"
+			done < "$_ndsnorm"
+		fi
+		printf ']'
+	} > "$_tmpc" || {
+		rm -f "$_tmpc"
+		return 1
+	}
+	mv -f "$_tmpc" "$CLIENTS_FILE"
+	rm -f "$_ndsraw" "$_ndsnorm" "$_seen"
+}
+
+run_timeout() {
+	_tsec="$1"
+	shift
+	"$@" &
+	_tpid=$!
+	_t=0
+	while kill -0 "$_tpid" 2>/dev/null && [ "$_t" -lt "$_tsec" ]; do
+		sleep 1
+		_t=$((_t + 1))
+	done
+	if kill -0 "$_tpid" 2>/dev/null; then
+		kill "$_tpid" 2>/dev/null
+		wait "$_tpid" 2>/dev/null
+		return 124
+	fi
+	wait "$_tpid"
+}
+
+dns_probe() {
+	DNS_OK=0
+	_pfile="$RUN_DIR/.dnsprobe.$$"
+	run_timeout 5 nslookup example.com 127.0.0.1 > "$_pfile" 2>&1
+	_rc=$?
+	if [ "$_rc" -eq 0 ] && grep -q '^Name:' "$_pfile" 2>/dev/null; then
+		DNS_OK=1
+	fi
+	rm -f "$_pfile"
+}
+
+send_telegram_alert() {
+	_msg="$1"
+	[ -n "$_msg" ] || return 0
+	_nowtg="$(date +%s)"
+	is_uint "$_nowtg" || _nowtg=0
+	[ $((_nowtg - LAST_TG_ALERT)) -ge 600 ] || return 0
+	[ -r /etc/telebot/config.env ] || return 0
+	_save_run="$RUN_DIR"
+	_save_state="$STATE_DIR"
+	. /etc/telebot/config.env
+	_tg_token="${TOKEN:-}"
+	_tg_chat="${CHAT_ID:-}"
+	unset TOKEN CHAT_ID
+	RUN_DIR="$_save_run"
+	STATE_DIR="$_save_state"
+	_tg_token="$(printf '%s' "$_tg_token" | tr -d '"' | tr -d "'")"
+	_tg_chat="$(printf '%s' "$_tg_chat" | tr -d '"' | tr -d "'" | tr -d ' ')"
+	case "$_tg_token" in
+		''|*[!A-Za-z0-9_:-]*) return 0 ;;
+	esac
+	case "$_tg_chat" in
+		''|*[!0-9-]*) return 0 ;;
+	esac
+	LAST_TG_ALERT="$_nowtg"
+	_cfg="/tmp/.nt-tg-alert.$$"
+	( umask 077; printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$_tg_token" > "$_cfg" ) 2>/dev/null || return 0
+	curl -4 -s --connect-timeout 4 --max-time 10 -K "$_cfg" --data-urlencode "chat_id=${_tg_chat}" --data-urlencode "text=${_msg}" > /dev/null 2>&1 || true
+	rm -f "$_cfg"
+}
+
+log_alert() {
+	_lvl="$1"
+	_src="$2"
+	_msg="$(printf '%s' "$3" | tr '|' ' ' | tr -d '"')"
+	printf '%s|%s|%s|%s\n' "$(date +%s)" "$_lvl" "$_src" "$_msg" >> "$ALERTS_FILE" 2>/dev/null || return 0
+	_tmpa="$ALERTS_FILE.$$.tmp"
+	tail -n 500 "$ALERTS_FILE" > "$_tmpa" 2>/dev/null && mv -f "$_tmpa" "$ALERTS_FILE" || rm -f "$_tmpa"
+	if [ "$_lvl" = "warn" ] || [ "$_lvl" = "error" ]; then
+		send_telegram_alert "[nettraffic] $_src: $_msg"
+	fi
+}
+
+json_alerts() {
+	[ -s "$ALERTS_FILE" ] || { printf '[]'; return 0; }
+	tail -n 20 "$ALERTS_FILE" 2>/dev/null | awk -F'|' 'BEGIN { printf "[" } { printf "%s{\"ts\":%s,\"level\":\"%s\",\"source\":\"%s\",\"message\":\"%s\"}", (NR > 1 ? "," : ""), ($1 + 0), $2, $3, $4 } END { printf "]" }'
+}
+
+_b2s() {
+	if [ "$1" = 1 ]; then
+		printf 'true'
+	else
+		printf 'false'
+	fi
+}
+
+collect_health() {
+	_nowh="$(date +%s)"
+	_sd=0
+	_sdpid=0
+	_p="$(pidof smartdns 2>/dev/null | cut -d' ' -f1)"
+	if [ -n "$_p" ]; then _sd=1; _sdpid="$_p"; fi
+	_dm=0
+	_dmpid=0
+	_p="$(pidof dnsmasq 2>/dev/null | cut -d' ' -f1)"
+	if [ -n "$_p" ]; then _dm=1; _dmpid="$_p"; fi
+	_bc=0; pgrep -f 'botcuan\.py' >/dev/null 2>&1 && _bc=1
+	_oa=0; pgrep -f 'OPENAI/bot\.py' >/dev/null 2>&1 && _oa=1
+	_vb=0; pgrep -f 'VOUCHER/bot\.py' >/dev/null 2>&1 && _vb=1
+	_vw=0; pgrep -f 'VOUCHER/server\.py' >/dev/null 2>&1 && _vw=1
+	_mw=0
+	if mwan3 status 2>/dev/null | grep -q 'wan1 is online'; then
+		_mw=1
+	fi
+	_dnsb="false"
+	[ "${DNS_OK:-1}" = 1 ] && _dnsb="true"
+	_tmp="$HEALTH_FILE.$$.tmp"
+	{
+		printf '{"updated":%s,' "$_nowh"
+		printf '"dns_ok":%s,' "$_dnsb"
+		printf '"smartdns":{"running":%s,"pid":%s},' "$(_b2s "$_sd")" "$_sdpid"
+		printf '"dnsmasq":{"running":%s,"pid":%s},' "$(_b2s "$_dm")" "$_dmpid"
+		printf '"botcuan":{"running":%s},' "$(_b2s "$_bc")"
+		printf '"openai_bot":{"running":%s},' "$(_b2s "$_oa")"
+		printf '"voucher_bot":{"running":%s},' "$(_b2s "$_vb")"
+		printf '"voucher_web":{"running":%s},' "$(_b2s "$_vw")"
+		printf '"mwan3_wan1":{"running":%s}}' "$(_b2s "$_mw")"
+		printf '\n'
+	} > "$_tmp" || {
+		rm -f "$_tmp"
+		return 1
+	}
+	mv -f "$_tmp" "$HEALTH_FILE"
+	if [ -n "$PREV_SMARTDNS" ] && [ "$PREV_SMARTDNS" != "$_sd" ]; then
+		if [ "$_sd" = 0 ]; then log_alert error smartdns "SmartDNS tidak berjalan"; else log_alert info smartdns "SmartDNS berjalan lagi"; fi
+	fi
+	PREV_SMARTDNS="$_sd"
+	if [ -n "$PREV_DNSMASQ" ] && [ "$PREV_DNSMASQ" != "$_dm" ]; then
+		if [ "$_dm" = 0 ]; then log_alert error dnsmasq "Dnsmasq tidak berjalan"; else log_alert info dnsmasq "Dnsmasq berjalan lagi"; fi
+	fi
+	PREV_DNSMASQ="$_dm"
+	if [ -n "$PREV_BOTCUAN" ] && [ "$PREV_BOTCUAN" != "$_bc" ]; then
+		if [ "$_bc" = 0 ]; then log_alert error botcuan "BotCuan tidak berjalan"; else log_alert info botcuan "BotCuan berjalan lagi"; fi
+	fi
+	PREV_BOTCUAN="$_bc"
+	if [ -n "$PREV_OPENAI" ] && [ "$PREV_OPENAI" != "$_oa" ]; then
+		if [ "$_oa" = 0 ]; then log_alert error openai_bot "OpenAI Bot tidak berjalan"; else log_alert info openai_bot "OpenAI Bot berjalan lagi"; fi
+	fi
+	PREV_OPENAI="$_oa"
+	if [ -n "$PREV_VOUCHER_BOT" ] && [ "$PREV_VOUCHER_BOT" != "$_vb" ]; then
+		if [ "$_vb" = 0 ]; then log_alert error voucher_bot "Voucher Bot tidak berjalan"; else log_alert info voucher_bot "Voucher Bot berjalan lagi"; fi
+	fi
+	PREV_VOUCHER_BOT="$_vb"
+	if [ -n "$PREV_VOUCHER_WEB" ] && [ "$PREV_VOUCHER_WEB" != "$_vw" ]; then
+		if [ "$_vw" = 0 ]; then log_alert error voucher_web "Voucher Web tidak berjalan"; else log_alert info voucher_web "Voucher Web berjalan lagi"; fi
+	fi
+	PREV_VOUCHER_WEB="$_vw"
+	if [ -n "$PREV_MWAN3" ] && [ "$PREV_MWAN3" != "$_mw" ]; then
+		if [ "$_mw" = 0 ]; then log_alert error mwan3 "MWAN3 wan1 offline"; else log_alert info mwan3 "MWAN3 wan1 online lagi"; fi
+	fi
+	PREV_MWAN3="$_mw"
+}
+
+dns_watchdog() {
+	dns_probe
+	if [ "$DNS_OK" = 1 ]; then
+		DNS_FAILS=0
+		return 0
+	fi
+	DNS_FAILS=$((DNS_FAILS + 1))
+	if ! pidof dnsmasq >/dev/null 2>&1; then
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		LAST_DNS_RESTART="$_uptime_int"
+		DNS_FAILS=0
+		log_alert error dnsmasq "Dnsmasq tidak berjalan, direstart otomatis"
+		return 0
+	fi
+	if [ "$DNS_FAILS" -ge 2 ] && [ $((_uptime_int - LAST_DNS_RESTART)) -ge 300 ]; then
+		/etc/init.d/smartdns restart >/dev/null 2>&1 || true
+		LAST_DNS_RESTART="$_uptime_int"
+		DNS_FAILS=0
+		log_alert warn smartdns "Probe DNS gagal 2x, SmartDNS direstart otomatis"
+	fi
+}
+
+write_status() {
+	_rx_rate="$1"
+	_tx_rate="$2"
+	_now="$(date +%s)"
+	read_uptime
+	_uptime="${UPTIME%%.*}"
+
+	_wan_list=""
+	for _d in $WAN_DEVS; do
+		[ -n "$_wan_list" ] && _wan_list="$_wan_list,"
+		_wan_list="$_wan_list\"$_d\""
+	done
+
+	_wan_ok=false
+	[ -n "$WAN_DEVS" ] && _wan_ok=true
+
+	_ports=""
+	if [ -s "$PORTS_FILE" ]; then
+		while IFS='|' read -r _label _dev _up _speed _duplex; do
+			[ -n "$_label" ] || continue
+			[ -n "$_ports" ] && _ports="$_ports,"
+			if [ "$_up" = "1" ]; then
+				_up_json=true
+			else
+				_up_json=false
+			fi
+			is_uint "$_speed" || _speed=0
+			_ports="$_ports{\"label\":\"$_label\",\"device\":\"$_dev\",\"up\":$_up_json,\"speed\":$_speed,\"duplex\":\"$_duplex\"}"
+		done < "$PORTS_FILE"
+	fi
+
+	_min_metric=999999
+	if [ -s "$WANINFO_FILE" ]; then
+		while IFS='|' read -r _wd _wg _wm; do
+			case " $WAN_DEVS " in
+				*" $_wd "*) ;;
+				*) continue ;;
+			esac
+			is_uint "$_wm" || continue
+			[ "$_wm" -lt "$_min_metric" ] && _min_metric="$_wm"
+		done < "$WANINFO_FILE"
+	fi
+
+	_uplinks=""
+	for _d in $WAN_DEVS; do
+		_carrier=""; _oper=""; _speed=""; _duplex=""
+		read -r _carrier < "$SYS_NET/$_d/carrier" 2>/dev/null || true
+		read -r _oper < "$SYS_NET/$_d/operstate" 2>/dev/null || true
+		read -r _speed < "$SYS_NET/$_d/speed" 2>/dev/null || true
+		read -r _duplex < "$SYS_NET/$_d/duplex" 2>/dev/null || true
+
+		_up_json=false
+		if [ "$_carrier" = "1" ] || [ "$_oper" = "up" ]; then
+			_up_json=true
+		fi
+		is_uint "$_speed" || _speed=0
+		case "$_duplex" in
+			full|half|unknown) ;;
+			*) _duplex="" ;;
+		esac
+
+		_addr=""
+		if command -v ip >/dev/null 2>&1; then
+			_addr="$(ip addr show dev "$_d" 2>/dev/null | \
+				awk '/inet / { print $2; exit }')"
+		fi
+
+		_gw=""; _metric=0
+		if [ -s "$WANINFO_FILE" ]; then
+			while IFS='|' read -r _wd _wg _wm; do
+				if [ "$_wd" = "$_d" ]; then
+					_gw="$_wg"
+					_metric="$_wm"
+					break
+				fi
+			done < "$WANINFO_FILE"
+		fi
+		is_uint "$_metric" || _metric=0
+
+		_active=false
+		if [ "$_metric" -gt 0 ] && [ "$_metric" -lt 9999 ] && \
+		   [ "$_metric" -eq "$_min_metric" ]; then
+			_active=true
+		fi
+
+		_tr=0; _tt=0
+		_st="$(get_dev "$_d")"
+		if [ -n "$_st" ]; then
+			set -- $_st
+			_tr="$1"
+			_tt="$2"
+			is_uint "$_tr" || _tr=0
+			is_uint "$_tt" || _tt=0
+		fi
+
+		_rr=0; _rt=0
+		_rs="$(get_rate "$_d")"
+		if [ -n "$_rs" ]; then
+			set -- $_rs
+			_rr="$1"
+			_rt="$2"
+			is_num "$_rr" || _rr=0
+			is_num "$_rt" || _rt=0
+		fi
+
+		[ -n "$_uplinks" ] && _uplinks="$_uplinks,"
+		_uplinks="$_uplinks{\"device\":\"$_d\",\"up\":$_up_json,\"speed\":$_speed,\"duplex\":\"$_duplex\",\"address\":\"$_addr\",\"gateway\":\"$_gw\",\"metric\":$_metric,\"active\":$_active,\"rx_rate\":$_rr,\"tx_rate\":$_rt,\"rx_total\":$_tr,\"tx_total\":$_tt}"
+	done
+
+	_usb_found=false
+	[ -n "$USB_DEVS" ] && _usb_found=true
+
+	_iface_cards=""
+	for _d in $MON_DEVS; do
+		_carrier=""; _oper=""; _speed=""; _duplex=""
+		read -r _carrier < "$SYS_NET/$_d/carrier" 2>/dev/null || true
+		read -r _oper < "$SYS_NET/$_d/operstate" 2>/dev/null || true
+		read -r _speed < "$SYS_NET/$_d/speed" 2>/dev/null || true
+		read -r _duplex < "$SYS_NET/$_d/duplex" 2>/dev/null || true
+
+		_up_json=false
+		if [ "$_carrier" = "1" ] || [ "$_oper" = "up" ]; then
+			_up_json=true
+		fi
+		is_uint "$_speed" || _speed=0
+		case "$_duplex" in
+			full|half|unknown) ;;
+			*) _duplex="" ;;
+		esac
+
+		_label=""
+		_kind="other"
+		case "$_d" in
+			lan1) _label="LAN 1"; _kind="lan" ;;
+			lan2) _label="LAN 2"; _kind="lan" ;;
+			lan3) _label="LAN 3"; _kind="lan" ;;
+			lan4) _label="LAN 4"; _kind="lan" ;;
+			br-lan) _label="br-lan"; _kind="bridge" ;;
+			usb*) _label="USB"; _kind="usb" ;;
+			wwan*) _label="USB Modem"; _kind="usb" ;;
+			wan) _label="WAN"; _kind="wan" ;;
+			pppoe-wan) _label="WAN PPPoE"; _kind="wan" ;;
+			*) _label="$_d"; _kind="other" ;;
+		esac
+		if is_usb_dev "$_d"; then
+			_kind="usb"
+			[ -n "$_label" ] || _label="USB"
+		fi
+		_wan_json=false
+		if is_wan_dev "$_d"; then
+			_wan_json=true
+			case "$_kind" in
+				other) _kind="wan" ;;
+			esac
+		fi
+
+		_tr=0; _tt=0
+		_st="$(get_dev "$_d")"
+		if [ -n "$_st" ]; then
+			set -- $_st
+			_tr="$1"
+			_tt="$2"
+			is_uint "$_tr" || _tr=0
+			is_uint "$_tt" || _tt=0
+		fi
+
+		_rr=0; _rt=0
+		_rs="$(get_rate "$_d")"
+		if [ -n "$_rs" ]; then
+			set -- $_rs
+			_rr="$1"
+			_rt="$2"
+			is_num "$_rr" || _rr=0
+			is_num "$_rt" || _rt=0
+		fi
+
+		_ih="$(json_history "$IFHIST_DIR/$_d")"
+		[ -n "$_ih" ] || _ih="[]"
+
+		[ -n "$_iface_cards" ] && _iface_cards="$_iface_cards,"
+		_iface_cards="$_iface_cards{\"device\":\"$_d\",\"label\":\"$_label\",\"kind\":\"$_kind\",\"wan\":$_wan_json,\"up\":$_up_json,\"speed\":$_speed,\"duplex\":\"$_duplex\",\"rx_rate\":$_rr,\"tx_rate\":$_rt,\"rx_total\":$_tr,\"tx_total\":$_tt,\"history\":$_ih}"
+	done
+
+	_hist="$(awk 'BEGIN { printf "[" } { printf "%s[%s,%s]", (NR > 1 ? "," : ""), $1, $2 } END { printf "]" }' "$HISTFILE" 2>/dev/null)"
+	_qual="$(json_quality)"
+	[ -n "$_qual" ] || _qual='{"gw_avg":0,"gw_loss":100,"inet_avg":0,"inet_loss":100,"target":"1.1.1.1","updated":0,"history":[]}'
+	_long="$(json_long_history)"
+	[ -n "$_long" ] || _long="[]"
+	_clients="$(cat "$CLIENTS_FILE" 2>/dev/null)"
+	[ -n "$_clients" ] || _clients="[]"
+	_health="$(cat "$HEALTH_FILE" 2>/dev/null)"
+	[ -n "$_health" ] || _health='null'
+	_alerts="$(json_alerts)"
+	[ -n "$_alerts" ] || _alerts="[]"
+	[ -n "$_hist" ] || _hist="[]"
+
+	_tmp="$STATUS_FILE.$$.tmp"
+	{
+		printf '{\n'
+		printf '  "ok": true,\n'
+		printf '  "version": 1,\n'
+		printf '  "time": %s,\n' "$_now"
+		printf '  "uptime": %s,\n' "${_uptime:-0}"
+		printf '  "wan_detected": %s,\n' "$_wan_ok"
+		printf '  "interfaces": [%s],\n' "$_wan_list"
+		printf '  "usb_found": %s,\n' "$_usb_found"
+		printf '  "ifaces": [%s],\n' "$_iface_cards"
+		printf '  "uplinks": [%s],\n' "$_uplinks"
+		printf '  "rx_rate": %s,\n' "$_rx_rate"
+		printf '  "tx_rate": %s,\n' "$_tx_rate"
+		printf '  "rx_total": %s,\n' "$TOTAL_RX"
+		printf '  "tx_total": %s,\n' "$TOTAL_TX"
+		printf '  "day": "%s",\n' "$DAY"
+		printf '  "day_rx": %s,\n' "$DAY_RX"
+		printf '  "day_tx": %s,\n' "$DAY_TX"
+		printf '  "month": "%s",\n' "$MONTH"
+		printf '  "month_rx": %s,\n' "$MONTH_RX"
+		printf '  "month_tx": %s,\n' "$MONTH_TX"
+		printf '  "interval": %s,\n' "$INTERVAL"
+		printf '  "save_interval": %s,\n' "$SAVE_INTERVAL"
+		printf '  "saved_at": %s,\n' "${SAVED_AT:-0}"
+		printf '  "ports": [%s],\n' "$_ports"
+		printf '  "system": '
+		if [ -s "$SYSINFO_FILE" ]; then
+			cat "$SYSINFO_FILE"
+		else
+			printf 'null\n'
+		fi
+		printf ',\n'
+		printf '  "history": %s,\n' "$_hist"
+		printf '  "long_history": %s,\n' "$_long"
+		printf '  "quality": %s,\n' "$_qual"
+		printf '  "clients": %s,\n' "$_clients"
+		printf '  "health": %s,\n' "$_health"
+		printf '  "alerts": %s\n' "$_alerts"
+		printf '}\n'
+	} > "$_tmp" || {
+		rm -f "$_tmp"
+		return 1
+	}
+	mv -f "$_tmp" "$STATUS_FILE"
+}
+
+reset_counters() {
+	: > "$DEVFILE"
+	for _d in $MON_DEVS; do
+		read_bytes "$_d"
+		put_dev "$_d" 0 0 "$R_RX" "$R_TX"
+	done
+	TOTAL_RX=0
+	TOTAL_TX=0
+	DAY_RX=0
+	DAY_TX=0
+	MONTH_RX=0
+	MONTH_TX=0
+	: > "$HISTFILE"
+	: > "$LONGHIST_FILE"
+	: > "$QUALITY_FILE"
+	rm -rf "$IFHIST_DIR" "$IFHIST_STATE_DIR" 2>/dev/null || true
+	mkdir -p "$IFHIST_DIR" "$IFHIST_STATE_DIR" 2>/dev/null || true
+	save_state
+	log "counters reset"
+}
+
+load_config
+
+mkdir -p "$STATE_DIR" "$RUN_DIR" || exit 1
+echo $$ > "$PIDFILE"
+: > "$DEVFILE"
+: > "$HISTFILE"
+: > "$RATES_FILE"
+mkdir -p "$IFHIST_DIR" "$IFHIST_STATE_DIR" 2>/dev/null || true
+
+TOTAL_RX=0
+TOTAL_TX=0
+DAY=""
+MONTH=""
+DAY_RX=0
+DAY_TX=0
+MONTH_RX=0
+MONTH_TX=0
+SAVED_AT=0
+
+load_state
+sum_devices
+check_periods
+
+WAN_DEVS=""
+MON_DEVS=""
+USB_DEVS=""
+LAST_TIME=""
+LAST_DETECT=0
+LAST_DATE_CHECK=0
+LAST_SAVE_INT=0
+LAST_SYSINFO=0
+LAST_QUALITY=0
+LAST_HEALTH=0
+LAST_DNSCHK=0
+LAST_TG_ALERT=0
+LAST_DNS_RESTART=0
+DNS_OK=1
+DNS_FAILS=0
+PREV_SMARTDNS=""
+PREV_DNSMASQ=""
+PREV_BOTCUAN=""
+PREV_OPENAI=""
+PREV_VOUCHER_BOT=""
+PREV_VOUCHER_WEB=""
+PREV_MWAN3=""
+RESET_REQUESTED=0
+STOP_REQUESTED=0
+
+trap 'STOP_REQUESTED=1' TERM INT
+trap 'RESET_REQUESTED=1' USR1
+
+detect_wan
+detect_monitors
+restore_history
+collect_system
+collect_clients
+collect_health
+collect_wan_info
+
+log "started (interval=${INTERVAL}s, save=${SAVE_INTERVAL}s)"
+
+while [ "$STOP_REQUESTED" = 0 ]; do
+	read_uptime
+	_uptime="$UPTIME"
+	_uptime_int="${_uptime%%.*}"
+	is_uint "$_uptime_int" || _uptime_int=0
+
+	if [ -z "$WAN_DEVS" ] || [ $((_uptime_int - LAST_DETECT)) -ge 15 ]; then
+		detect_wan
+		detect_monitors
+		collect_wan_info
+		LAST_DETECT="$_uptime_int"
+	fi
+
+	if [ "$RESET_REQUESTED" = 1 ]; then
+		reset_counters
+		RESET_REQUESTED=0
+		LAST_TIME=""
+	fi
+
+	if [ $((_uptime_int - LAST_DATE_CHECK)) -ge 30 ]; then
+		check_periods
+		LAST_DATE_CHECK="$_uptime_int"
+	fi
+
+	_elapsed=0
+	if [ -n "$LAST_TIME" ]; then
+		_elapsed="$(awk -v a="$_uptime" -v b="$LAST_TIME" 'BEGIN { d = a - b; if (d < 0) d = 0; printf "%.3f", d }')"
+	fi
+
+	SAMPLE_RX=0
+	SAMPLE_TX=0
+	_rates_tmp="$RATES_FILE.$$.tmp"
+	: > "$_rates_tmp"
+
+	for _mon in $MON_DEVS; do
+		read_bytes "$_mon"
+
+		_state="$(get_dev "$_mon")"
+		if [ -n "$_state" ]; then
+			set -- $_state
+			_tr="$1"
+			_tt="$2"
+			_lr="$3"
+			_lt="$4"
+			is_uint "$_tr" || _tr=0
+			is_uint "$_tt" || _tt=0
+			is_uint "$_lr" || _lr=0
+			is_uint "$_lt" || _lt=0
+
+			if [ "$R_RX" -ge "$_lr" ]; then
+				_dr=$((R_RX - _lr))
+			else
+				_dr=$R_RX
+			fi
+			if [ "$R_TX" -ge "$_lt" ]; then
+				_dt=$((R_TX - _lt))
+			else
+				_dt=$R_TX
+			fi
+		else
+			_tr=0
+			_tt=0
+			_dr=0
+			_dt=0
+		fi
+
+		_tr=$((_tr + _dr))
+		_tt=$((_tt + _dt))
+		put_dev "$_mon" "$_tr" "$_tt" "$R_RX" "$R_TX"
+
+		if [ "$_elapsed" = "0" ] || [ "$_elapsed" = "0.000" ]; then
+			_prx=0
+			_ptx=0
+		else
+			_prx="$(awk -v d="$_dr" -v t="$_elapsed" 'BEGIN { if (t > 0) printf "%.2f", d / t; else print "0.00" }')"
+			_ptx="$(awk -v d="$_dt" -v t="$_elapsed" 'BEGIN { if (t > 0) printf "%.2f", d / t; else print "0.00" }')"
+		fi
+		printf '%s|%s|%s\n' "$_mon" "$_prx" "$_ptx" >> "$_rates_tmp"
+		append_hist "$IFHIST_DIR/$_mon" "$_prx" "$_ptx"
+
+		if is_wan_dev "$_mon"; then
+			SAMPLE_RX=$((SAMPLE_RX + _dr))
+			SAMPLE_TX=$((SAMPLE_TX + _dt))
+		fi
+	done
+	mv -f "$_rates_tmp" "$RATES_FILE"
+
+	sum_devices
+
+	if [ "$_elapsed" = "0" ] || [ "$_elapsed" = "0.000" ]; then
+		_rx_rate="0.00"
+		_tx_rate="0.00"
+	else
+		_rx_rate="$(awk -v d="$SAMPLE_RX" -v t="$_elapsed" 'BEGIN { if (t > 0) printf "%.2f", d / t; else print "0.00" }')"
+		_tx_rate="$(awk -v d="$SAMPLE_TX" -v t="$_elapsed" 'BEGIN { if (t > 0) printf "%.2f", d / t; else print "0.00" }')"
+	fi
+
+	DAY_RX=$((DAY_RX + SAMPLE_RX))
+	DAY_TX=$((DAY_TX + SAMPLE_TX))
+	MONTH_RX=$((MONTH_RX + SAMPLE_RX))
+	MONTH_TX=$((MONTH_TX + SAMPLE_TX))
+
+	LAST_TIME="$_uptime"
+
+	printf '%s %s\n' "$_rx_rate" "$_tx_rate" >> "$HISTFILE"
+	tail -n "$HISTORY_LEN" "$HISTFILE" > "$HISTFILE.tmp" 2>/dev/null && mv -f "$HISTFILE.tmp" "$HISTFILE"
+
+	if [ $((_uptime_int - LAST_SYSINFO)) -ge "$SYSINFO_INTERVAL" ]; then
+		collect_system
+		collect_clients
+		LAST_SYSINFO="$_uptime_int"
+	fi
+
+	if [ $((_uptime_int - LAST_QUALITY)) -ge "$QUALITY_INTERVAL" ]; then
+		collect_quality
+		LAST_QUALITY="$_uptime_int"
+	fi
+
+	if [ $((_uptime_int - LAST_DNSCHK)) -ge "$DNS_INTERVAL" ]; then
+		dns_watchdog
+		LAST_DNSCHK="$_uptime_int"
+	fi
+
+	if [ $((_uptime_int - LAST_HEALTH)) -ge "$HEALTH_INTERVAL" ]; then
+		collect_health
+		LAST_HEALTH="$_uptime_int"
+	fi
+
+	collect_ports
+	write_status "$_rx_rate" "$_tx_rate"
+
+	if [ $((_uptime_int - LAST_SAVE_INT)) -ge "$SAVE_INTERVAL" ]; then
+		printf '%s %s %s\n' "$(date +%s)" "$_rx_rate" "$_tx_rate" >> "$LONGHIST_FILE" 2>/dev/null || true
+		_tmplong="$LONGHIST_FILE.$$.tmp"
+		tail -n "$LONGHIST_MAX" "$LONGHIST_FILE" > "$_tmplong" 2>/dev/null && mv -f "$_tmplong" "$LONGHIST_FILE" || rm -f "$_tmplong"
+		save_state
+		LAST_SAVE_INT="$_uptime_int"
+	fi
+
+	_sleep_left="$INTERVAL"
+	while [ "$_sleep_left" -gt 0 ] && [ "$STOP_REQUESTED" = 0 ]; do
+		sleep 1
+		_sleep_left=$((_sleep_left - 1))
+	done
+done
+
+save_state
+rm -f "$PIDFILE"
+log "stopped"
+exit 0

@@ -1,0 +1,38 @@
+#!/bin/sh
+# rpcd plugin for luci-app-nettraffic.
+
+RUN_DIR="${NETTRAFFIC_RUN_DIR:-/var/run/nettraffic}"
+STATUS_FILE="$RUN_DIR/status.json"
+PID_FILE="$RUN_DIR/pid"
+
+case "$1" in
+	list)
+		printf '%s\n' '{"status":{},"reset":{}}'
+		;;
+	call)
+		case "$2" in
+			status)
+				if [ -s "$STATUS_FILE" ]; then
+					cat "$STATUS_FILE"
+				else
+					cat <<'EOF'
+{"ok":false,"error":"Monitor belum berjalan","wan_detected":false,"interfaces":[],"ifaces":[],"usb_found":false,"uplinks":[],"rx_rate":0,"tx_rate":0,"rx_total":0,"tx_total":0,"day_rx":0,"day_tx":0,"month_rx":0,"month_tx":0,"ports":[],"system":null,"history":[],"interval":2,"save_interval":60}
+EOF
+				fi
+				;;
+			reset)
+				_pid=""
+				[ -s "$PID_FILE" ] && read -r _pid < "$PID_FILE" 2>/dev/null
+				if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
+					kill -USR1 "$_pid" 2>/dev/null
+					printf '%s\n' '{"ok":true}'
+				else
+					printf '%s\n' '{"ok":false,"error":"Monitor tidak berjalan"}'
+				fi
+				;;
+			*)
+				printf '%s\n' '{"ok":false,"error":"Metode tidak dikenal"}'
+				;;
+		esac
+		;;
+esac

@@ -1,0 +1,33 @@
+
+config domain-rule
+
+config smartdns
+	option enabled '1'
+	option server_name 'smartdns-e8820s'
+	option port '6053'
+	option auto_set_dnsmasq '0'
+	option ipv6_server '0'
+	option dualstack_ip_selection '0'
+	option prefetch_domain '1'
+	option serve_expired '1'
+	option cache_size '16384'
+	option rr_ttl_min '60'
+	option rr_ttl_max '86400'
+	option force_aaaa_soa '1'
+	option speed_check_mode 'ping,tcp:443,tcp:80'
+	option response_mode 'first-ping'
+	option bind_device '1'
+	option bind_device_name 'br-lan'
+	option log_size '1M'
+	option log_num '2'
+	option log_level 'warn'
+	option cache_persist '1'
+	option cache_file '/etc/smartdns/smartdns.cache'
+	option old_port '6053'
+	option old_enabled '1'
+	option old_auto_set_dnsmasq '0'
+
+config client-rule
+
+config ip-rule
+

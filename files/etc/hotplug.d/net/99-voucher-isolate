@@ -1,0 +1,8 @@
+#!/bin/sh
+if [ "$INTERFACE" = "phy0-ap1" ] || [ "$INTERFACE" = "phy1-ap1" ]; then
+    (
+        sleep 2
+        echo 1 > /sys/class/net/phy0-ap1/brport/isolated 2>/dev/null
+        echo 1 > /sys/class/net/phy1-ap1/brport/isolated 2>/dev/null
+    ) &
+fi

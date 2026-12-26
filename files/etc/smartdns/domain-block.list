@@ -1,0 +1,25 @@
+# domain block list, one domain name per line.
+# SmartDNS: domain-set ini dipakai dengan rule "-address #" (lihat smartdns.conf ter-generate).
+# Isi list konservatif (ad-network besar saja). Kosongkan file ini + restart smartdns untuk menonaktifkan.
+doubleclick.net
+googlesyndication.com
+googleadservices.com
+adservice.google.com
+google-analytics.com
+ads.yahoo.com
+ad.yahoo.com
+advertising.com
+ads.amazon.com
+amazon-adsystem.com
+adsrvr.org
+adnxs.com
+casalemedia.com
+criteo.com
+pubmatic.com
+rubiconproject.com
+smartadserver.com
+scorecardresearch.com
+outbrain.com
+taboola.com
+teads.tv
+adsafeprotected.com

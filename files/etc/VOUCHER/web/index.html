@@ -1,0 +1,1695 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
+<title>WIFI CLOUD - Portal Internet</title>
+<style>
+  :root {
+    --acc:#D91B24; --acc2:#A61118; --glow:rgba(217,27,36,.22);
+    --bg:#F1F4F8; --card:#FFFFFF; --card-bdr:#E5E9F0; --shadow:0 6px 20px rgba(15,23,42,.06);
+    --txt:#0F172A; --mut:#64748B; --bdr:#E2E8F0;
+    --tab-bg:#F1F5F9; --tab-act:#FFFFFF;
+    --ic-bg:#FEF2F2; --inp-bg:#FFFFFF; --sheet-bg:#FFFFFF; --box-bg:#F8FAFC;
+    --warn-bg:#FFFBEB; --warn-bdr:#F59E0B; --warn-txt:#92400E;
+    --foot-bg:#0F172A; --foot-acc:#FBBF24;
+  }
+
+  body[data-theme="dark"] {
+    --acc:#3B82F6; --acc2:#1D4ED8; --glow:rgba(59,130,246,.28);
+    --bg:#0B1120; --card:#162032; --card-bdr:#26334D; --shadow:0 10px 26px rgba(0,0,0,.45);
+    --txt:#F8FAFC; --mut:#94A3B8; --bdr:#26334D;
+    --tab-bg:#0F172A; --tab-act:#1E293B;
+    --ic-bg:#1E293B; --inp-bg:#0F172A; --sheet-bg:#162032; --box-bg:#0F172A;
+    --warn-bg:rgba(245,158,11,.14); --warn-bdr:#D97706; --warn-txt:#FCD34D;
+    --foot-bg:#070C17; --foot-acc:#60A5FA;
+  }
+
+  body[data-theme="neon"] {
+    --acc:#00F5D4; --acc2:#7B2CBF; --glow:rgba(0,245,212,.32);
+    --bg:#060913; --card:#0D1326; --card-bdr:rgba(0,245,212,.32); --shadow:0 0 22px rgba(0,245,212,.12);
+    --txt:#F1F5F9; --mut:#94A3B8; --bdr:rgba(0,245,212,.22);
+    --tab-bg:#070B16; --tab-act:#131C36;
+    --ic-bg:rgba(0,245,212,.12); --inp-bg:#070B16; --sheet-bg:#0D1326; --box-bg:#070B16;
+    --warn-bg:rgba(247,37,133,.14); --warn-bdr:#F72585; --warn-txt:#FF85B3;
+    --foot-bg:#04060D; --foot-acc:#00F5D4;
+  }
+
+  body[data-theme="glass"] {
+    --acc:#38BDF8; --acc2:#6366F1; --glow:rgba(56,189,248,.32);
+    --bg:#0F172A; --card:rgba(255,255,255,.10); --card-bdr:rgba(255,255,255,.22); --shadow:0 12px 30px rgba(0,0,0,.35);
+    --txt:#FFFFFF; --mut:#CBD5E1; --bdr:rgba(255,255,255,.18);
+    --tab-bg:rgba(15,23,42,.45); --tab-act:rgba(255,255,255,.2);
+    --ic-bg:rgba(255,255,255,.14); --inp-bg:rgba(15,23,42,.55); --sheet-bg:#1E293B; --box-bg:rgba(15,23,42,.5);
+    --warn-bg:rgba(251,191,36,.16); --warn-bdr:#FBBF24; --warn-txt:#FDE68A;
+    --foot-bg:rgba(15,23,42,.7); --foot-acc:#38BDF8;
+  }
+
+  body[data-theme="aurora"] {
+    --acc:#10B981; --acc2:#047857; --glow:rgba(16,185,129,.32);
+    --bg:#041A17; --card:#092924; --card-bdr:rgba(52,211,153,.28); --shadow:0 12px 28px rgba(0,0,0,.45);
+    --txt:#ECFDF5; --mut:#A7F3D0; --bdr:rgba(52,211,153,.2);
+    --tab-bg:#041512; --tab-act:#0E3A33;
+    --ic-bg:rgba(16,185,129,.16); --inp-bg:#041512; --sheet-bg:#092924; --box-bg:#041512;
+    --warn-bg:rgba(251,191,36,.15); --warn-bdr:#F59E0B; --warn-txt:#FDE68A;
+    --foot-bg:#02100E; --foot-acc:#34D399;
+  }
+
+  @keyframes hdrShimmer {
+    0% { transform:translate3d(-120%,0,0) skewX(-20deg); }
+    100% { transform:translate3d(260%,0,0) skewX(-20deg); }
+  }
+  @keyframes softPulse {
+    0%, 100% { opacity:1; }
+    50% { opacity:.65; }
+  }
+  @keyframes neonGlow {
+    0%, 100% { box-shadow:0 0 14px rgba(0,245,212,.16), inset 0 0 8px rgba(0,245,212,.06); }
+    50% { box-shadow:0 0 24px rgba(247,37,133,.28), inset 0 0 12px rgba(0,245,212,.12); }
+  }
+  @keyframes floatOrb1 {
+    0%, 100% { transform:translate3d(0,0,0) scale(1); }
+    50% { transform:translate3d(24px,18px,0) scale(1.08); }
+  }
+  @keyframes floatOrb2 {
+    0%, 100% { transform:translate3d(0,0,0) scale(1); }
+    50% { transform:translate3d(-20px,-22px,0) scale(1.1); }
+  }
+  @keyframes auroraWave {
+    0% { background-position:0% 50%; }
+    50% { background-position:100% 50%; }
+    100% { background-position:0% 50%; }
+  }
+  @keyframes marqueeScroll {
+    0% { transform:translate3d(0,0,0); }
+    100% { transform:translate3d(-100%,0,0); }
+  }
+  @keyframes packetRight {
+    0% { left:0%; opacity:0; }
+    18% { opacity:1; }
+    82% { opacity:1; }
+    100% { left:calc(100% - 9px); opacity:0; }
+  }
+  @keyframes packetLeft {
+    0% { right:0%; opacity:0; }
+    18% { opacity:1; }
+    82% { opacity:1; }
+    100% { right:calc(100% - 9px); opacity:0; }
+  }
+  @keyframes blinkCursor {
+    0%, 49% { opacity:1; }
+    50%, 100% { opacity:0; }
+  }
+
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Inter,sans-serif; background:var(--bg); color:var(--txt); display:flex; justify-content:center; min-height:100vh; transition:background .25s ease, color .25s ease; }
+  .app { position:relative; overflow-x:hidden; width:100%; max-width:440px; background:var(--bg); min-height:100vh; padding-bottom:34px; box-shadow:0 0 28px rgba(15,23,42,.12); }
+
+  .bg-fx { display:none; pointer-events:none; position:absolute; inset:0; overflow:hidden; z-index:0; }
+  body[data-theme="glass"] .bg-fx { display:block; }
+  .orb1 { position:absolute; top:-40px; left:-40px; width:220px; height:220px; border-radius:50%; background:radial-gradient(circle,rgba(56,189,248,.42),transparent 70%); animation:floatOrb1 7s ease-in-out infinite; }
+  .orb2 { position:absolute; bottom:80px; right:-50px; width:240px; height:240px; border-radius:50%; background:radial-gradient(circle,rgba(168,85,247,.38),transparent 70%); animation:floatOrb2 8s ease-in-out infinite; }
+
+  .hdr { position:relative; z-index:1; overflow:hidden; background:linear-gradient(135deg,var(--acc),var(--acc2)); color:#fff; padding:20px 18px 72px; border-bottom-left-radius:24px; border-bottom-right-radius:24px; display:flex; justify-content:space-between; align-items:center; }
+  .hdr::after { content:""; position:absolute; top:0; left:0; width:45%; height:100%; background:linear-gradient(90deg,transparent,rgba(255,255,255,.14),transparent); animation:hdrShimmer 5s infinite; pointer-events:none; }
+  body[data-theme="neon"] .hdr { background:linear-gradient(135deg,#0F172A,#1E1B4B,#311042); border-bottom:1.5px solid #00F5D4; }
+  body[data-theme="glass"] .hdr { background:linear-gradient(135deg,rgba(56,189,248,.45),rgba(99,102,241,.45)); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); border-bottom:1px solid rgba(255,255,255,.22); }
+  body[data-theme="aurora"] .hdr { background:linear-gradient(-45deg,#064E3B,#047857,#0F766E,#B45309); background-size:300% 300%; animation:auroraWave 8s ease infinite; }
+
+  .u-box { display:flex; align-items:center; gap:11px; }
+  .av { width:42px; height:42px; border-radius:50%; background:rgba(255,255,255,.18); border:1.5px solid rgba(255,255,255,.85); display:flex; align-items:center; justify-content:center; font-weight:800; font-size:14px; letter-spacing:.5px; }
+  .logo { text-align:right; line-height:1.05; }
+  .logo .t { font-size:11px; font-weight:700; letter-spacing:1.2px; opacity:.92; }
+  .logo .b { font-size:20px; font-weight:900; letter-spacing:.4px; }
+
+  .sig-bars { display:flex; align-items:flex-end; gap:3px; height:26px; padding:4px 6px; border-radius:8px; background:var(--ic-bg); }
+  .sig-bars span { width:4px; border-radius:2px; background:var(--acc); }
+  .sig-bars span:nth-child(1) { height:7px; }
+  .sig-bars span:nth-child(2) { height:12px; }
+  .sig-bars span:nth-child(3) { height:17px; }
+  .sig-bars span:nth-child(4) { height:22px; }
+
+  .con { position:relative; z-index:1; padding:0 16px; }
+  .card { background:var(--card); border:1px solid var(--card-bdr); border-radius:18px; padding:18px; margin-top:-54px; box-shadow:var(--shadow); }
+  body[data-theme="glass"] .card, body[data-theme="glass"] .mini, body[data-theme="glass"] .m-it, body[data-theme="glass"] .marquee-box, body[data-theme="glass"] .poster-box, body[data-theme="glass"] .video-ad-card { backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
+  body[data-theme="neon"] .card, body[data-theme="neon"] .video-ad-card { animation:neonGlow 3.6s ease-in-out infinite; }
+
+  .video-ad-card {
+    margin:-54px auto 0;
+    max-width:100%;
+    background:var(--card);
+    border:1px solid var(--card-bdr);
+    border-radius:18px;
+    padding:6px;
+    box-shadow:var(--shadow);
+    overflow:hidden;
+    position:relative;
+  }
+  .video-ad-frame {
+    position:relative;
+    width:100%;
+    border-radius:13px;
+    overflow:hidden;
+    background:#000;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+  }
+  .video-ad-frame video {
+    width:100%;
+    height:100%;
+    object-fit:cover;
+    display:block;
+    border-radius:13px;
+    background:#000;
+  }
+  .vid-badge-top {
+    position:absolute;
+    top:8px;
+    left:8px;
+    background:rgba(15,23,42,.72);
+    color:#fff;
+    font-size:10px;
+    font-weight:700;
+    padding:3px 9px;
+    border-radius:6px;
+    letter-spacing:.6px;
+    pointer-events:none;
+    z-index:2;
+  }
+  .vid-unmute-pill {
+    position:absolute;
+    bottom:8px;
+    right:8px;
+    background:rgba(15,23,42,.82);
+    color:#fff;
+    border:1px solid rgba(255,255,255,.3);
+    font-size:11px;
+    font-weight:700;
+    padding:5px 11px;
+    border-radius:99px;
+    cursor:pointer;
+    z-index:3;
+  }
+  body.has-video-ad #v-auth .card,
+  body.has-video-ad #v-trial .card,
+  body.has-video-ad #v-dash .card {
+    margin-top:14px;
+  }
+
+  .s-top { display:flex; justify-content:space-between; align-items:flex-start; border-bottom:1px solid var(--bdr); padding-bottom:12px; }
+  .lbl { font-size:11px; color:var(--mut); font-weight:500; }
+  .val { font-size:15px; font-weight:700; margin-top:2px; }
+  .s-bot { display:flex; justify-content:space-between; align-items:center; padding-top:12px; gap:10px; }
+  .pill { border:none; padding:9px 18px; border-radius:10px; font-size:12.5px; font-weight:700; cursor:pointer; transition:transform .12s ease, opacity .15s ease; white-space:nowrap; }
+  .pill:active { transform:scale(.96); }
+  .p-on { background:#DCFCE7; color:#166534; }
+  .p-off { background:var(--acc); color:#fff; box-shadow:0 4px 12px var(--glow); }
+  body[data-theme="neon"] .p-on { background:rgba(0,245,212,.2); color:#00F5D4; border:1px solid #00F5D4; }
+  body[data-theme="neon"] .p-off { color:#060913; }
+
+  .dual { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:12px; }
+  .mini { background:var(--card); border:1px solid var(--card-bdr); border-radius:14px; padding:12px; display:flex; align-items:center; gap:10px; box-shadow:0 3px 10px rgba(15,23,42,.04); cursor:pointer; transition:transform .12s ease; }
+  .mini:active, .m-it:active { transform:scale(.97); }
+  .bdg { background:var(--acc); color:#fff; font-size:9.5px; font-weight:800; padding:6px 7px; border-radius:8px; text-align:center; line-height:1.15; letter-spacing:.3px; }
+  body[data-theme="neon"] .bdg { color:#060913; }
+
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:14px; }
+  .m-it { background:var(--card); border:1px solid var(--card-bdr); border-radius:14px; padding:14px 8px; text-align:center; box-shadow:0 3px 10px rgba(15,23,42,.04); cursor:pointer; transition:transform .12s ease; }
+  .m-ic { width:38px; height:38px; margin:0 auto 8px; border-radius:11px; background:var(--ic-bg); color:var(--acc); display:flex; align-items:center; justify-content:center; }
+  .m-tx { font-size:11.5px; font-weight:700; line-height:1.25; }
+
+  .tabs { display:grid; grid-template-columns:1fr 1fr; background:var(--tab-bg); border-radius:11px; padding:4px; margin-bottom:14px; }
+  .tab { padding:9px; border:none; background:transparent; font-weight:700; font-size:13px; border-radius:8px; cursor:pointer; color:var(--mut); }
+  .tab.act { background:var(--tab-act); color:var(--acc); box-shadow:0 2px 6px rgba(15,23,42,.08); }
+
+  .fld { margin-bottom:11px; }
+  .fld label { display:block; font-size:12px; font-weight:600; margin-bottom:4px; color:var(--txt); }
+  .fld input { width:100%; padding:11px 12px; border:1px solid var(--bdr); background:var(--inp-bg); color:var(--txt); border-radius:10px; font-size:14px; outline:none; }
+  .fld input:focus { border-color:var(--acc); }
+  .btn { width:100%; padding:13px; background:var(--acc); color:#fff; border:none; border-radius:11px; font-size:13.5px; font-weight:700; cursor:pointer; margin-top:4px; box-shadow:0 4px 12px var(--glow); transition:opacity .15s; }
+  .btn:disabled, .btn-trial:disabled, .pill:disabled { opacity:.6; cursor:not-allowed; }
+  body[data-theme="neon"] .btn { color:#060913; }
+  .btn-trial { width:100%; padding:12px; background:transparent; color:var(--txt); border:1.5px solid var(--bdr); border-radius:11px; font-size:13px; font-weight:700; cursor:pointer; margin-top:10px; transition:opacity .15s; }
+  .btn-logout { width:100%; padding:12px; background:transparent; color:#DC2626; border:1px solid rgba(220,38,38,.35); border-radius:12px; font-size:12.5px; font-weight:700; cursor:pointer; margin-top:14px; display:flex; align-items:center; justify-content:center; gap:7px; }
+  .btn-wa { display:block; text-align:center; width:100%; padding:12px; background:#15803D; color:#fff; border-radius:11px; font-size:13px; font-weight:700; text-decoration:none; margin-top:10px; }
+  .lnk { display:block; text-align:center; margin-top:12px; font-size:12.5px; font-weight:600; color:var(--acc); cursor:pointer; }
+
+  .foot-card { margin-top:14px; background:var(--foot-bg); border:1px solid var(--card-bdr); color:#E2E8F0; padding:14px 15px; border-radius:14px; font-size:12px; line-height:1.55; }
+
+  .marquee-box {
+    margin-top:14px;
+    width:100%;
+    background:var(--card);
+    border:1px solid var(--card-bdr);
+    border-radius:12px;
+    padding:9px 12px;
+    box-shadow:var(--shadow);
+    display:flex;
+    align-items:center;
+    gap:10px;
+    overflow:hidden;
+  }
+  .mq-badge {
+    flex-shrink:0;
+    background:var(--acc);
+    color:#fff;
+    font-size:10px;
+    font-weight:800;
+    padding:4px 8px;
+    border-radius:6px;
+    letter-spacing:.5px;
+  }
+  body[data-theme="neon"] .mq-badge { color:#060913; }
+  .mq-track { flex:1; overflow:hidden; white-space:nowrap; }
+  .mq-text {
+    display:inline-block;
+    padding-left:100%;
+    font-size:12.5px;
+    font-weight:600;
+    color:var(--txt);
+    animation:marqueeScroll 16s linear infinite;
+  }
+
+  .poster-box {
+    margin-top:14px;
+    width:100%;
+    min-height:360px;
+    background:var(--card);
+    border:1px solid var(--card-bdr);
+    border-radius:16px;
+    box-shadow:var(--shadow);
+    overflow:hidden;
+    display:flex;
+    flex-direction:column;
+    justify-content:center;
+    align-items:center;
+    position:relative;
+  }
+  .poster-box img {
+    width:100%;
+    height:auto;
+    min-height:360px;
+    max-height:640px;
+    object-fit:cover;
+    display:block;
+  }
+  .poster-empty {
+    padding:28px 20px;
+    text-align:center;
+    color:var(--mut);
+    font-size:12px;
+    line-height:1.55;
+  }
+
+  .modal { display:none; position:fixed; inset:0; background:rgba(15,23,42,.62); z-index:99; align-items:flex-end; justify-content:center; }
+  .modal.open { display:flex; }
+  .sheet { background:var(--sheet-bg); color:var(--txt); border-top:1px solid var(--bdr); width:100%; max-width:440px; border-top-left-radius:20px; border-top-right-radius:20px; padding:20px; max-height:88vh; overflow-y:auto; }
+  .m-hd { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; }
+  .m-hd h3 { margin:0; font-size:16px; }
+  .cls { background:var(--tab-bg); color:var(--txt); border:none; width:30px; height:30px; border-radius:50%; font-weight:700; cursor:pointer; }
+  .pkg { border:1px solid var(--bdr); border-radius:12px; padding:12px; margin-bottom:9px; display:flex; justify-content:space-between; align-items:center; }
+  .chips { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:10px; }
+  .chip { padding:9px 4px; border:1px solid var(--bdr); border-radius:9px; text-align:center; font-size:12px; font-weight:700; cursor:pointer; }
+  .chip.sel { border-color:var(--acc); background:var(--ic-bg); color:var(--acc); }
+  .warn { background:var(--warn-bg); border:1px solid var(--warn-bdr); color:var(--warn-txt); padding:11px; border-radius:10px; font-size:12px; line-height:1.45; margin-top:10px; }
+  .box { background:var(--box-bg); border:1px dashed var(--bdr); padding:11px; border-radius:10px; font-size:13px; margin-top:8px; }
+  .h-it { border-bottom:1px solid var(--bdr); padding:9px 0; font-size:12px; display:flex; justify-content:space-between; }
+  .hidden { display:none !important; }
+
+  /* === MODAL TABEL INFORMASI & KEAMANAN PERANGKAT === */
+  .notice-modal {
+    display:none;
+    position:fixed;
+    inset:0;
+    background:rgba(9,13,24,.78);
+    backdrop-filter:blur(6px);
+    -webkit-backdrop-filter:blur(6px);
+    z-index:140;
+    align-items:center;
+    justify-content:center;
+    padding:16px;
+  }
+  .notice-modal.open { display:flex; }
+  .notice-card {
+    width:100%;
+    max-width:404px;
+    background:var(--sheet-bg);
+    color:var(--txt);
+    border:1px solid var(--bdr);
+    border-radius:20px;
+    padding:18px;
+    box-shadow:0 24px 50px rgba(0,0,0,.48);
+  }
+  .notice-hd {
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:10px;
+    padding-bottom:12px;
+    border-bottom:1px solid var(--bdr);
+    margin-bottom:13px;
+  }
+  .notice-title-wrap {
+    display:flex;
+    align-items:center;
+    gap:10px;
+  }
+  .notice-ic {
+    width:38px;
+    height:38px;
+    border-radius:11px;
+    background:var(--ic-bg);
+    color:var(--acc);
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    flex-shrink:0;
+  }
+  .notice-ic.ok {
+    background:#DCFCE7;
+    color:#166534;
+  }
+  .notice-title {
+    font-size:14.5px;
+    font-weight:800;
+    line-height:1.2;
+  }
+  .notice-sub {
+    font-size:11px;
+    color:var(--mut);
+    margin-top:2px;
+  }
+  .pro-table-wrap {
+    border:1px solid var(--bdr);
+    border-radius:12px;
+    overflow:hidden;
+    background:var(--box-bg);
+  }
+  .pro-table {
+    width:100%;
+    border-collapse:collapse;
+    font-size:12px;
+    text-align:left;
+  }
+  .pro-table th {
+    background:var(--tab-bg);
+    color:var(--mut);
+    font-size:10.5px;
+    font-weight:800;
+    text-transform:uppercase;
+    letter-spacing:.5px;
+    padding:8px 11px;
+    border-bottom:1px solid var(--bdr);
+  }
+  .pro-table td {
+    padding:9px 11px;
+    border-bottom:1px solid var(--bdr);
+    vertical-align:middle;
+    line-height:1.4;
+  }
+  .pro-table tr:last-child td {
+    border-bottom:none;
+  }
+  .pro-table td.k {
+    width:38%;
+    color:var(--mut);
+    font-weight:600;
+  }
+  .pro-table td.v {
+    color:var(--txt);
+    font-weight:700;
+    word-break:break-word;
+  }
+  .st-pill-lock {
+    display:inline-block;
+    background:#FEE2E2;
+    color:#991B1B;
+    font-size:10.5px;
+    font-weight:800;
+    padding:3px 8px;
+    border-radius:6px;
+    letter-spacing:.3px;
+  }
+  .st-pill-ok {
+    display:inline-block;
+    background:#DCFCE7;
+    color:#166534;
+    font-size:10.5px;
+    font-weight:800;
+    padding:3px 8px;
+    border-radius:6px;
+    letter-spacing:.3px;
+  }
+  .mac-code {
+    font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;
+    font-size:11.5px;
+    background:var(--card);
+    border:1px solid var(--bdr);
+    padding:2px 7px;
+    border-radius:6px;
+    color:var(--acc);
+    display:inline-block;
+  }
+  .notice-guide {
+    margin-top:11px;
+    background:var(--warn-bg);
+    border:1px solid var(--warn-bdr);
+    color:var(--warn-txt);
+    border-radius:11px;
+    padding:10px 12px;
+    font-size:11.5px;
+    line-height:1.5;
+  }
+  .notice-guide ol {
+    margin:4px 0 0 16px;
+    padding:0;
+  }
+  .notice-btns {
+    display:grid;
+    grid-template-columns:1fr;
+    gap:8px;
+    margin-top:13px;
+  }
+
+  /* === MODAL HANDSHAKE: JARINGAN INTERNET <-> SERVER === */
+  .net-modal {
+    display:none;
+    position:fixed;
+    inset:0;
+    background:rgba(9,13,24,.82);
+    backdrop-filter:blur(6px);
+    -webkit-backdrop-filter:blur(6px);
+    z-index:130;
+    align-items:center;
+    justify-content:center;
+    padding:16px;
+  }
+  .net-modal.open { display:flex; }
+  .net-card {
+    width:100%;
+    max-width:404px;
+    background:var(--sheet-bg);
+    color:var(--txt);
+    border:1px solid var(--bdr);
+    border-radius:20px;
+    padding:18px;
+    box-shadow:0 24px 50px rgba(0,0,0,.5);
+  }
+  .net-title-row {
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    margin-bottom:14px;
+  }
+  .net-status-pill {
+    display:inline-flex;
+    align-items:center;
+    gap:7px;
+    font-size:11.5px;
+    font-weight:800;
+    padding:5px 11px;
+    border-radius:99px;
+    background:var(--ic-bg);
+    color:var(--acc);
+    letter-spacing:.3px;
+  }
+  .net-status-pill.ok {
+    background:#DCFCE7;
+    color:#166534;
+  }
+  .status-dot {
+    width:7px;
+    height:7px;
+    border-radius:50%;
+    background:currentColor;
+    animation:softPulse 1.4s infinite;
+  }
+  .net-diagram {
+    display:grid;
+    grid-template-columns:92px 1fr 92px;
+    align-items:center;
+    gap:8px;
+    background:var(--box-bg);
+    border:1px solid var(--bdr);
+    border-radius:16px;
+    padding:16px 10px;
+  }
+  .net-node {
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    text-align:center;
+  }
+  .net-icon-wrap {
+    width:64px;
+    height:64px;
+    border-radius:16px;
+    background:var(--card);
+    border:1.5px solid var(--bdr);
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    box-shadow:0 4px 12px rgba(15,23,42,.06);
+    transition:border-color .25s ease, box-shadow .25s ease;
+  }
+  .net-modal.is-connected .net-icon-wrap {
+    border-color:#16A34A;
+    box-shadow:0 0 18px rgba(22,163,74,.24);
+  }
+  .net-node-lbl {
+    font-size:11.5px;
+    font-weight:800;
+    margin-top:8px;
+    line-height:1.2;
+  }
+  .net-node-sub {
+    font-size:10px;
+    color:var(--mut);
+    margin-top:2px;
+    font-weight:600;
+  }
+  .net-flow {
+    display:flex;
+    flex-direction:column;
+    gap:14px;
+    padding:0 2px;
+  }
+  .flow-lane {
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+  }
+  .flow-lbl {
+    font-size:11px;
+    font-weight:700;
+    margin-bottom:5px;
+    color:var(--txt);
+  }
+  .flow-line {
+    position:relative;
+    width:100%;
+    height:2.5px;
+    background:var(--bdr);
+    border-radius:99px;
+  }
+  .flow-line.req-active { background:var(--acc); }
+  .flow-line.res-active { background:#16A34A; }
+  .flow-line::after {
+    content:"";
+    position:absolute;
+    top:50%;
+    width:7px;
+    height:7px;
+    border-top:2.5px solid currentColor;
+    border-right:2.5px solid currentColor;
+  }
+  .flow-line.to-right { color:var(--acc); }
+  .flow-line.to-right::after {
+    right:0;
+    transform:translateY(-50%) rotate(45deg);
+  }
+  .flow-line.to-left { color:var(--mut); }
+  .flow-line.to-left.res-active { color:#16A34A; }
+  .flow-line.to-left::after {
+    left:0;
+    transform:translateY(-50%) rotate(-135deg);
+  }
+  .pkt-dot {
+    position:absolute;
+    top:50%;
+    width:8px;
+    height:8px;
+    border-radius:50%;
+    transform:translateY(-50%);
+    display:none;
+  }
+  .flow-line.req-active .pkt-dot {
+    display:block;
+    background:var(--acc);
+    box-shadow:0 0 8px var(--acc);
+    animation:packetRight 1s linear infinite;
+  }
+  .flow-line.res-active .pkt-dot {
+    display:block;
+    background:#16A34A;
+    box-shadow:0 0 8px #16A34A;
+    animation:packetLeft 1s linear infinite;
+  }
+
+  .code-console {
+    margin-top:13px;
+    background:#0B1120;
+    color:#E2E8F0;
+    border:1px solid #1E293B;
+    border-radius:12px;
+    padding:12px 13px;
+    font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;
+    font-size:11.5px;
+    line-height:1.58;
+    text-align:left;
+  }
+  .code-hd {
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    margin-bottom:8px;
+    padding-bottom:6px;
+    border-bottom:1px solid #1E293B;
+    font-size:10px;
+    color:#94A3B8;
+  }
+  .code-dots { display:flex; align-items:center; gap:5px; }
+  .c-dot { width:7px; height:7px; border-radius:50%; display:inline-block; }
+  .c-kw { color:#38BDF8; font-weight:700; }
+  .c-fn { color:#FBBF24; }
+  .c-str { color:#34D399; font-weight:700; }
+  .c-cm { color:#64748B; }
+  .c-err { color:#F87171; font-weight:700; }
+  .c-cur { display:inline-block; width:6px; height:12px; background:#34D399; vertical-align:middle; margin-left:3px; animation:blinkCursor 1s infinite; }
+
+  .net-actions {
+    display:grid;
+    grid-template-columns:1fr;
+    gap:8px;
+    margin-top:12px;
+  }
+  .btn-sec {
+    width:100%;
+    padding:11px;
+    background:var(--tab-bg);
+    color:var(--txt);
+    border:1px solid var(--bdr);
+    border-radius:11px;
+    font-size:12.5px;
+    font-weight:700;
+    cursor:pointer;
+  }
+
+  @media (prefers-reduced-motion: reduce) { * { animation:none !important; transition:none !important; } }
+</style>
+</head>
+<body data-theme="classic">
+<div class="app">
+  <div class="bg-fx"><div class="orb1"></div><div class="orb2"></div></div>
+  <div class="hdr">
+    <div class="u-box">
+      <div class="av" id="av">WC</div>
+      <div><div style="font-size:11px;opacity:.88;">Selamat datang,</div><div style="font-size:15px;font-weight:700;" id="fn">Pelanggan WIFI CLOUD</div></div>
+    </div>
+    <div class="logo"><div class="t">WIFI</div><div class="b">CLOUD</div></div>
+  </div>
+
+  <!-- KOTAK VIDEO IKLAN -->
+  <div id="promo-video-section" class="con hidden">
+    <div id="promo-video-card" class="video-ad-card">
+      <div id="promo-video-frame" class="video-ad-frame">
+        <video id="promo-video-el" poster="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 640 360'%3E%3Crect width='640' height='360' fill='%23111827'/%3E%3Ctext x='50%25' y='50%25' fill='%239ca3af' font-family='sans-serif' font-size='20' text-anchor='middle' dominant-baseline='middle'%3EMemuat Video Iklan...%3C/text%3E%3C/svg%3E" preload="auto" muted autoplay playsinline loop autoplay muted loop playsinline webkit-playsinline preload="auto"></video>
+        <div class="vid-badge-top">IKLAN</div>
+        <button id="vid-unmute-btn" class="vid-unmute-pill" onclick="forceUnmuteVideo(event)">Aktifkan Suara</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- VIEW 1: LOGIN & REGISTER + UJI COBA GRATIS 10 MENIT -->
+  <div id="v-auth" class="con">
+    <div class="card">
+      <div class="tabs">
+        <button class="tab act" id="t-in" onclick="swTab('in')">Masuk Akun</button>
+        <button class="tab" id="t-up" onclick="swTab('up')">Daftar Baru</button>
+      </div>
+      <div id="f-in">
+        <div class="fld"><label>Username</label><input id="l-u" placeholder="Masukkan username"></div>
+        <div class="fld"><label>Password / PIN</label><input id="l-p" type="password" placeholder="Masukkan password"></div>
+        <button class="btn" id="btn-login" onclick="doLogin(this)">MASUK KE PORTAL</button>
+        <button class="btn-trial" id="btn-trial-go" onclick="doTrial(this)">Uji Coba Gratis 10 Menit (Full Speed)</button>
+        <span class="lnk" onclick="openM('m-forgot')">Lupa Username atau Password?</span>
+        <a class="btn-wa" href="https://wa.me/6289674840802?text=Halo%20Admin%20WIFI%20CLOUD,%20saya%20butuh%20bantuan.">Hubungi Admin WA: 089674840802</a>
+      </div>
+      <div id="f-up" class="hidden">
+        <div class="fld"><label>Nama Lengkap</label><input id="r-n" placeholder="Nama Anda"></div>
+        <div class="fld"><label>Nomor WhatsApp</label><input id="r-ph" type="tel" placeholder="08xxxxxxxxxx"></div>
+        <div class="fld"><label>Username (Tanpa Spasi)</label><input id="r-u" placeholder="Contoh: budi01"></div>
+        <div class="fld"><label>Password / PIN</label><input id="r-p" placeholder="Contoh: 123456"></div>
+        <button class="btn" id="btn-reg" onclick="doReg(this)">DAFTAR AKUN SEKARANG</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- VIEW 2: MODE UJI COBA GRATIS 10 MENIT -->
+  <div id="v-trial" class="con hidden">
+    <div class="card">
+      <div class="s-top">
+        <div>
+          <div class="lbl">Mode Akses Saat Ini</div>
+          <div class="val">UJI COBA GRATIS (FULL SPEED)</div>
+          <div class="lbl" style="margin-top:8px;">Sisa Waktu Uji Coba</div>
+          <div class="val" style="color:var(--acc);" id="tr-rem">10 Menit 00 Detik</div>
+        </div>
+        <div class="sig-bars"><span></span><span></span><span></span><span></span></div>
+      </div>
+      <div class="s-bot">
+        <div><div class="lbl">Status Koneksi</div><div class="val" id="tr-st">Siap Terhubung</div></div>
+        <button id="btn-tr" class="pill p-off" onclick="authTrialNds(this)">Sambungkan</button>
+      </div>
+      <div class="warn" style="margin-top:14px;">
+        Setelah waktu <b>10 menit</b> habis, koneksi internet otomatis terputus. Silakan buat akun permanen di bawah ini untuk membeli paket mulai <b>Rp 3.000</b>.
+      </div>
+      <button class="btn" style="margin-top:12px;" onclick="goRegisterFromTrial()">DAFTAR AKUN &amp; BELI VOUCHER</button>
+    </div>
+  </div>
+
+  <!-- VIEW 3: DASHBOARD AKUN PELANGGAN -->
+  <div id="v-dash" class="con hidden">
+    <div class="card">
+      <div class="s-top">
+        <div>
+          <div class="lbl">Nama Jaringan</div>
+          <div class="val">WIFI CLOUD (2.4GHz)</div>
+          <div class="lbl" style="margin-top:8px;">Sisa Waktu Voucher</div>
+          <div class="val" style="color:var(--acc);" id="st-v">Belum Ada Paket Aktif</div>
+        </div>
+        <div class="sig-bars"><span></span><span></span><span></span><span></span></div>
+      </div>
+      <div class="s-bot">
+        <div><div class="lbl">Status Koneksi</div><div class="val" id="st-c">Disconnected</div></div>
+        <button id="btn-c" class="pill p-off" onclick="authNds(this)">Sambungkan</button>
+      </div>
+    </div>
+
+    <div class="dual">
+      <div class="mini" onclick="openTopup()">
+        <div class="bdg">QRIS<br>SALDO</div>
+        <div><div class="lbl">Saldo Akun</div><div class="val" id="st-s">Rp 0</div></div>
+      </div>
+      <div class="mini">
+        <div class="bdg">SPEED<br>1 : 1</div>
+        <div><div class="lbl">Kecepatan</div><div class="val" id="st-sp">0 Mbps</div></div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="m-it" onclick="openBuy()">
+        <div class="m-ic"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/></svg></div>
+        <div class="m-tx">Beli<br>Voucher</div>
+      </div>
+      <div class="m-it" onclick="openTopup()">
+        <div class="m-ic"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg></div>
+        <div class="m-tx">Top Up<br>QRIS</div>
+      </div>
+      <div class="m-it" onclick="openInfo()">
+        <div class="m-ic"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg></div>
+        <div class="m-tx">Detail<br>Koneksi</div>
+      </div>
+      <div class="m-it" onclick="openM('m-forgot')">
+        <div class="m-ic"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg></div>
+        <div class="m-tx">Lupa<br>Akun</div>
+      </div>
+      <div class="m-it" onclick="openHist()">
+        <div class="m-ic"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></div>
+        <div class="m-tx">Riwayat<br>Transaksi</div>
+      </div>
+      <div class="m-it" onclick="location.href='https://wa.me/6289674840802?text=Halo%20Admin%20WIFI%20CLOUD,%20saya%20butuh%20bantuan.'">
+        <div class="m-ic"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg></div>
+        <div class="m-tx">Admin WA<br>089674840802</div>
+      </div>
+    </div>
+
+    <button class="btn-logout" onclick="doLogout(this)">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      KELUAR AKUN (PINDAH HP)
+    </button>
+
+    <div class="foot-card">
+      <b style="color:var(--foot-acc);">WIFI CLOUD High-Speed Internet (1:1 Simetris)</b><br>
+      Cek sisa waktu voucher kapan saja melalui Chrome di alamat <b>http://10.50.0.1:8088</b>.
+    </div>
+  </div>
+
+  <!-- AREA SCROLL BAWAH: RUNNING TEXT & POSTER VERTIKAL -->
+  <div class="con">
+    <div id="promo-marquee-wrap" class="marquee-box">
+      <div class="mq-badge">INFO</div>
+      <div class="mq-track">
+        <span class="mq-text" id="promo-marquee-txt">Selamat datang di WIFI CLOUD High-Speed Internet 1:1 Simetris!</span>
+      </div>
+    </div>
+
+    <div id="promo-poster-wrap" class="poster-box">
+      <img id="promo-poster-img" class="hidden" alt="Poster Promo WIFI CLOUD">
+      <div id="promo-poster-placeholder" class="poster-empty">
+        <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="margin-bottom:8px;opacity:.7;"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg><br>
+        <b style="color:var(--txt);font-size:13px;">BOARD PROMO &amp; INFORMASI</b><br>
+        Upload poster promo vertikal melalui tombol <b>Poster Iklan Foto</b> di Bot Telegram Admin.
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL TABEL NOTIFIKASI & KEAMANAN PERANGKAT (PENGGANTI POPUP BROWSER) -->
+<div id="m-notice" class="notice-modal">
+  <div class="notice-card">
+    <div class="notice-hd">
+      <div class="notice-title-wrap">
+        <div id="nt-ic" class="notice-ic"></div>
+        <div>
+          <div id="nt-title" class="notice-title">Informasi Portal</div>
+          <div id="nt-sub" class="notice-sub">WIFI CLOUD — 10.50.0.1</div>
+        </div>
+      </div>
+      <button class="cls" onclick="closeNoticeModal()">✕</button>
+    </div>
+    <div id="nt-body"></div>
+    <div id="nt-guide" class="notice-guide hidden"></div>
+    <div class="notice-btns">
+      <a id="nt-wa-btn" class="btn-wa hidden" style="margin-top:0;" href="https://wa.me/6289674840802">Hubungi Admin Reset Kunci HP</a>
+      <button class="btn" style="margin-top:0;" onclick="closeNoticeModal()">MENGERTI &amp; TUTUP</button>
+    </div>
+  </div>
+</div>
+
+<!-- OVERLAY VISUAL HANDSHAKE: JARINGAN INTERNET <-> SERVER -->
+<div id="m-connect" class="net-modal">
+  <div class="net-card">
+    <div class="net-title-row">
+      <span id="net-status-badge" class="net-status-pill"><span class="status-dot"></span><span id="net-status-txt">MENGHUBUNGKAN</span></span>
+      <button class="cls" onclick="closeConnectModal()">✕</button>
+    </div>
+
+    <div class="net-diagram">
+      <!-- Kiri: Ikon Jaringan Internet -->
+      <div class="net-node">
+        <div class="net-icon-wrap">
+          <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="color:var(--acc);">
+            <circle cx="12" cy="12" r="9"/>
+            <line x1="3.6" y1="9" x2="20.4" y2="9"/>
+            <line x1="3.6" y1="15" x2="20.4" y2="15"/>
+            <path d="M11.5 3a17 17 0 0 0 0 18"/>
+            <path d="M12.5 3a17 17 0 0 1 0 18"/>
+            <circle cx="19" cy="5" r="2.2" fill="#16A34A" stroke="none"/>
+          </svg>
+        </div>
+        <div class="net-node-lbl">Jaringan Internet</div>
+        <div class="net-node-sub" id="net-client-ip">Client</div>
+      </div>
+
+      <!-- Tengah: Panah Request & Response -->
+      <div class="net-flow">
+        <div class="flow-lane">
+          <div class="flow-lbl">Request</div>
+          <div id="line-req" class="flow-line to-right req-active"><span class="pkt-dot"></span></div>
+        </div>
+        <div class="flow-lane">
+          <div class="flow-lbl">Response</div>
+          <div id="line-res" class="flow-line to-left"><span class="pkt-dot"></span></div>
+        </div>
+      </div>
+
+      <!-- Kanan: Ikon Server -->
+      <div class="net-node">
+        <div class="net-icon-wrap">
+          <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="color:var(--txt);">
+            <rect x="4" y="3" width="16" height="7" rx="2"/>
+            <rect x="4" y="14" width="16" height="7" rx="2"/>
+            <line x1="8" y1="6.5" x2="8.01" y2="6.5" stroke-width="2.6" stroke="#16A34A"/>
+            <line x1="8" y1="17.5" x2="8.01" y2="17.5" stroke-width="2.6" stroke="#38BDF8"/>
+            <line x1="12" y1="6.5" x2="16" y2="6.5"/>
+            <line x1="12" y1="17.5" x2="16" y2="17.5"/>
+          </svg>
+        </div>
+        <div class="net-node-lbl">Server</div>
+        <div class="net-node-sub">WIFI CLOUD</div>
+      </div>
+    </div>
+
+    <!-- Kotak Status Gaya Bahasa Pemrograman -->
+    <div class="code-console">
+      <div class="code-hd">
+        <span class="code-dots">
+          <span class="c-dot" style="background:#EF4444;"></span>
+          <span class="c-dot" style="background:#F59E0B;"></span>
+          <span class="c-dot" style="background:#10B981;"></span>
+          <span style="margin-left:4px;">network_session.js</span>
+        </span>
+        <span>10.50.0.1</span>
+      </div>
+      <div id="code-log-body"></div>
+    </div>
+
+    <div id="net-actions-box" class="net-actions hidden">
+      <button id="btn-open-chrome" class="btn" onclick="openInChromeBrowser()">TETAP DI HALAMAN (BUKA DI CHROME)</button>
+      <button id="btn-net-done" class="btn-sec" onclick="closeConnectModal()">LIHAT DASHBOARD VOUCHER</button>
+    </div>
+  </div>
+</div>
+
+<!-- Hidden Form + Hidden Iframe agar autentikasi tidak me-reload halaman utama -->
+<iframe id="nds-frame" name="nds-frame" class="hidden"></iframe>
+<form id="nds-f" method="GET" action="http://10.50.0.1:2050/nodogsplash_auth/" target="nds-frame" class="hidden">
+  <input type="hidden" name="tok" id="n-tok"><input type="hidden" name="username" id="n-usr"><input type="hidden" name="password" value="v"><input type="hidden" name="redir" value="http://10.50.0.1:8088/?ok=1">
+</form>
+
+<div id="m-reg" class="modal"><div class="sheet">
+  <div class="m-hd"><h3>Akun Berhasil Dibuat</h3><button class="cls" onclick="closeM('m-reg')">✕</button></div>
+  <div class="box" id="reg-box"></div>
+  <div class="warn"><b>WAJIB SCREENSHOT SEKARANG!</b><br>Simpan tangkapan layar Username &amp; Password Anda. Jika lupa akun, hubungi WA Admin <b>089674840802</b>.</div>
+  <button class="btn" style="margin-top:12px;" onclick="closeM('m-reg')">SAYA SUDAH SCREENSHOT</button>
+</div></div>
+
+<div id="m-buy" class="modal"><div class="sheet">
+  <div class="m-hd"><h3>Pilih Paket Voucher (Speed 1:1)</h3><button class="cls" onclick="closeM('m-buy')">✕</button></div>
+  <div id="pkg-box"></div>
+</div></div>
+
+<div id="m-top" class="modal"><div class="sheet">
+  <div class="m-hd"><h3>Top Up Saldo QRIS</h3><button class="cls" onclick="closeM('m-top')">✕</button></div>
+  <div style="text-align:center;margin-bottom:10px;"><img id="q-img" src="/api/qris" style="width:210px;max-width:100%;border-radius:10px;border:1px solid var(--bdr);"></div>
+  <div class="chips">
+    <div class="chip sel" onclick="setAmt(3000,this)">Rp 3.000</div>
+    <div class="chip" onclick="setAmt(10000,this)">Rp 10.000</div>
+    <div class="chip" onclick="setAmt(20000,this)">Rp 20.000</div>
+  </div>
+  <div class="fld"><label>Nominal Top Up (Rp)</label><input id="t-amt" type="number" value="3000"></div>
+  <div class="fld"><label>Nama Pengirim / E-Wallet</label><input id="t-note" placeholder="Contoh: DANA a.n Budi"></div>
+  <button class="btn" onclick="doTopup(this)">SAYA SUDAH TRANSFER</button>
+  <div id="t-wait" class="warn hidden"><b>Menunggu ACC Admin...</b><a class="btn-wa" href="https://wa.me/6289674840802?text=Halo%20Admin%20WIFI%20CLOUD,%20mohon%20ACC%20Top%20Up%20QRIS%20saya.">Konfirmasi via WA Admin</a></div>
+</div></div>
+
+<div id="m-forgot" class="modal"><div class="sheet">
+  <div class="m-hd"><h3>Lupa Akun</h3><button class="cls" onclick="closeM('m-forgot')">✕</button></div>
+  <div class="fld"><label>Nomor WhatsApp / Nama Terdaftar</label><input id="fg-q" placeholder="Masukkan No WA atau Nama"></div>
+  <button class="btn" onclick="doForgot(this)">KIRIM NOTIF KE ADMIN</button>
+  <div id="fg-res" class="hidden"><div class="warn">Notifikasi dikirim ke Admin! Silakan klik tombol di bawah untuk konfirmasi via WhatsApp:</div><a id="fg-wa" class="btn-wa" href="https://wa.me/6289674840802">Chat WA Admin (089674840802)</a></div>
+</div></div>
+
+<div id="m-info" class="modal"><div class="sheet">
+  <div class="m-hd"><h3>Detail Koneksi</h3><button class="cls" onclick="closeM('m-info')">✕</button></div>
+  <div class="box" id="info-box"></div>
+</div></div>
+
+<div id="m-hist" class="modal"><div class="sheet">
+  <div class="m-hd"><h3>Riwayat Transaksi</h3><button class="cls" onclick="closeM('m-hist')">✕</button></div>
+  <div id="hist-box"></div>
+</div></div>
+
+<script>
+const p = new URLSearchParams(location.search);
+let pendingOkBanner = p.get('ok') === '1';
+if (pendingOkBanner && window.history && window.history.replaceState) {
+  window.history.replaceState({}, '', location.pathname);
+}
+
+let ctx = { mac: p.get('mac')||'', ip: p.get('ip')||'', tok: p.get('tok')||'', nds_state: 'Preauthenticated' };
+let usr = null, pkgs = [], localRem = 0, trialRem = 0;
+let activeVideoVer = '0', activeImgVer = '0', activePromoTxt = null, soundUnlocked = false, syncInFlight = false;
+
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const rp = n => 'Rp ' + Number(n||0).toLocaleString('id-ID');
+function dur(s) {
+  if (!s || s <= 0) return 'Belum Ada Paket Aktif';
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  if (d > 0) return `${d} Hari ${h} Jam ${m} Menit`;
+  if (h > 0) return `${h} Jam ${m} Menit ${sec} Detik`;
+  return `${m} Menit ${sec} Detik`;
+}
+const openM = id => document.getElementById(id).classList.add('open');
+const closeM = id => document.getElementById(id).classList.remove('open');
+const post = (u, d) => fetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(d)}).then(r=>r.json());
+
+function showNotice(rawMsg, opts) {
+  const o = opts || {};
+  const msg = String(rawMsg || '');
+  const isLock = /AKUN TERKUNCI|terikat di HP lain|terkunci di perangkat lain/i.test(msg);
+  const modal = document.getElementById('m-notice');
+  const ic = document.getElementById('nt-ic');
+  const titleEl = document.getElementById('nt-title');
+  const subEl = document.getElementById('nt-sub');
+  const bodyEl = document.getElementById('nt-body');
+  const guideEl = document.getElementById('nt-guide');
+  const waBtn = document.getElementById('nt-wa-btn');
+
+  if (isLock) {
+    const macMatch = msg.match(/([0-9a-f]{2}(?::[0-9a-f]{2}){5})/i);
+    const lockedMac = macMatch ? macMatch[1].toLowerCase() : 'Terdaftar di HP Utama';
+    const typedUser = (o.username || (usr && usr.username) || document.getElementById('l-u').value || '-').trim().toUpperCase();
+    const curMac = ctx.mac ? esc(ctx.mac) : 'Perangkat Baru';
+
+    ic.className = 'notice-ic';
+    ic.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+    titleEl.textContent = 'Akun Terkunci (1 Akun = 1 HP)';
+    subEl.textContent = 'Proteksi Keamanan Perangkat WIFI CLOUD';
+
+    bodyEl.innerHTML = `
+      <div class="pro-table-wrap">
+        <table class="pro-table">
+          <thead>
+            <tr><th colspan="2">Rincian Status Penguncian Akun</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="k">Status Akses</td><td class="v"><span class="st-pill-lock">DITOLAK / TERKUNCI</span></td></tr>
+            <tr><td class="k">Username</td><td class="v">${esc(typedUser)}</td></tr>
+            <tr><td class="k">HP Terdaftar</td><td class="v"><span class="mac-code">${esc(lockedMac)}</span></td></tr>
+            <tr><td class="k">HP Saat Ini</td><td class="v"><span class="mac-code">${curMac}</span></td></tr>
+            <tr><td class="k">Ketentuan</td><td class="v">1 Akun hanya aktif di 1 HP</td></tr>
+          </tbody>
+        </table>
+      </div>`;
+
+    guideEl.innerHTML = `
+      <b>Cara Pindah ke HP Ini:</b>
+      <ol>
+        <li>Buka portal di HP lama lalu tekan <b>Keluar Akun (Pindah HP)</b>.</li>
+        <li>Atau hubungi Admin di bawah untuk <b>Reset Kunci HP</b>.</li>
+      </ol>`;
+    guideEl.classList.remove('hidden');
+
+    const waText = `Halo Admin WIFI CLOUD, mohon Reset Kunci HP untuk akun:\nUsername: ${typedUser}\nMAC Terkunci: ${lockedMac}`;
+    waBtn.href = 'https://wa.me/6289674840802?text=' + encodeURIComponent(waText);
+    waBtn.classList.remove('hidden');
+  } else {
+    const isOk = Boolean(o.ok);
+    ic.className = isOk ? 'notice-ic ok' : 'notice-ic';
+    ic.innerHTML = isOk
+      ? '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
+      : '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+    titleEl.textContent = o.title || (isOk ? 'Berhasil' : 'Informasi Portal');
+    subEl.textContent = 'WIFI CLOUD — 10.50.0.1';
+
+    bodyEl.innerHTML = `
+      <div class="pro-table-wrap">
+        <table class="pro-table">
+          <thead>
+            <tr><th colspan="2">Keterangan Sistem</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="k">Status</td><td class="v"><span class="${isOk ? 'st-pill-ok' : 'st-pill-lock'}">${isOk ? 'BERHASIL' : 'PERHATIAN'}</span></td></tr>
+            <tr><td class="k">Pesan</td><td class="v">${esc(msg)}</td></tr>
+          </tbody>
+        </table>
+      </div>`;
+
+    guideEl.classList.add('hidden');
+    waBtn.classList.add('hidden');
+  }
+
+  modal.classList.add('open');
+}
+
+function closeNoticeModal() {
+  document.getElementById('m-notice').classList.remove('open');
+}
+
+function setConnectStage(stage, subInfo) {
+  const modal = document.getElementById('m-connect');
+  const badge = document.getElementById('net-status-badge');
+  const badgeTxt = document.getElementById('net-status-txt');
+  const lineReq = document.getElementById('line-req');
+  const lineRes = document.getElementById('line-res');
+  const codeBox = document.getElementById('code-log-body');
+  const actionsBox = document.getElementById('net-actions-box');
+  const clientIpEl = document.getElementById('net-client-ip');
+
+  clientIpEl.textContent = ctx.ip ? esc(ctx.ip) : 'Client';
+  modal.classList.add('open');
+
+  if (stage === 'requesting') {
+    modal.classList.remove('is-connected');
+    badge.className = 'net-status-pill';
+    badgeTxt.textContent = 'MENGIRIM REQUEST...';
+    lineReq.className = 'flow-line to-right req-active';
+    lineRes.className = 'flow-line to-left';
+    actionsBox.classList.add('hidden');
+    codeBox.innerHTML =
+      `<div class="c-cm">// Inisialisasi sesi jaringan internet</div>` +
+      `<div><span class="c-kw">await</span> <span class="c-fn">client.request</span>({ gateway: <span class="c-str">"10.50.0.1"</span> });</div>` +
+      `<div><span class="c-kw">handshake</span> = <span class="c-str">"SYN_SENT &rarr; MENUNGGU_SERVER"</span><span class="c-cur"></span></div>`;
+  } else if (stage === 'connected') {
+    modal.classList.add('is-connected');
+    badge.className = 'net-status-pill ok';
+    badgeTxt.textContent = 'TERHUBUNG';
+    lineReq.className = 'flow-line to-right req-active';
+    lineRes.className = 'flow-line to-left res-active';
+    actionsBox.classList.remove('hidden');
+    const spdTxt = esc(subInfo || '1:1 Simetris');
+    const ipSafe = esc(ctx.ip || '10.50.0.x');
+    codeBox.innerHTML =
+      `<div class="c-cm">// Handshake selesai — sesi aktif</div>` +
+      `<div><span class="c-kw">const</span> network = {</div>` +
+      `<div>&nbsp;&nbsp;status: <span class="c-str">"BARU TERHUBUNG"</span>,</div>` +
+      `<div>&nbsp;&nbsp;client: <span class="c-str">"Jaringan Internet (${ipSafe})"</span>,</div>` +
+      `<div>&nbsp;&nbsp;speed:  <span class="c-str">"${spdTxt}"</span>,</div>` +
+      `<div>&nbsp;&nbsp;state:  <span class="c-fn">200</span> <span class="c-str">// ONLINE</span></div>` +
+      `<div>};<span class="c-cur"></span></div>`;
+  } else if (stage === 'failed') {
+    modal.classList.remove('is-connected');
+    badge.className = 'net-status-pill';
+    badgeTxt.textContent = 'SESI BELUM AKTIF';
+    lineReq.className = 'flow-line to-right';
+    lineRes.className = 'flow-line to-left';
+    actionsBox.classList.remove('hidden');
+    codeBox.innerHTML =
+      `<div class="c-cm">// Respon server tertunda</div>` +
+      `<div><span class="c-kw">server.response</span>(<span class="c-err">401</span>) &larr; <span class="c-err">"TOKEN_REFRESH"</span></div>` +
+      `<div><span class="c-kw">action</span> = <span class="c-str">"Tekan tombol Sambungkan ulang"</span></div>`;
+  }
+}
+
+function closeConnectModal() {
+  document.getElementById('m-connect').classList.remove('open');
+}
+
+function openInChromeBrowser() {
+  const targetUrl = 'http://10.50.0.1:8088/?stay=1';
+  const isAndroid = /Android/i.test(navigator.userAgent || '');
+  if (isAndroid) {
+    location.href = 'intent://10.50.0.1:8088/?stay=1#Intent;scheme=http;package=com.android.chrome;S.browser_fallback_url=' + encodeURIComponent(targetUrl) + ';end';
+  } else {
+    window.open(targetUrl, '_blank');
+  }
+}
+
+async function waitForNdsAuth() {
+  for (let i = 0; i < 8; i++) {
+    await new Promise(res => setTimeout(res, 500));
+    const savedUn = localStorage.getItem('wc_u') || '';
+    const r = await fetch(`/api/state?username=${encodeURIComponent(savedUn)}&mac=${encodeURIComponent(ctx.mac)}&tok=${encodeURIComponent(ctx.tok)}`).then(x => x.json()).catch(() => null);
+    if (r && r.ctx) {
+      ctx = Object.assign(ctx, r.ctx);
+      if (ctx.nds_state === 'Authenticated') {
+        if (r.user) {
+          usr = r.user;
+          localRem = usr.remaining_seconds || 0;
+          render();
+          setConnectStage('connected', (usr.speed_mbps || 0) + ' Mbps (1:1 Simetris)');
+        } else if (r.trial && r.trial.active) {
+          trialRem = r.trial.remaining_seconds || 0;
+          renderTrial();
+          setConnectStage('connected', 'Full Speed 10 Menit');
+        } else {
+          setConnectStage('connected', '1:1 Simetris');
+        }
+        return true;
+      }
+    }
+  }
+  setConnectStage('failed');
+  return false;
+}
+
+async function withBtn(btn, label, fn) {
+  if (!btn) return fn();
+  if (btn.disabled) return;
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = label;
+  try {
+    return await fn();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+function applyTheme(t) {
+  const valid = ['classic','dark','neon','glass','aurora'];
+  const next = valid.includes(t) ? t : 'classic';
+  if (document.body.getAttribute('data-theme') !== next) {
+    document.body.setAttribute('data-theme', next);
+  }
+}
+
+let activeQrisVer = '0';
+let videoLoadTimer = null;
+let imgRetryTimer = null;
+
+function playVideoSmooth() {
+  const vid = document.getElementById('promo-video-el');
+  const unmuteBtn = document.getElementById('vid-unmute-btn');
+  if (!vid || !vid.getAttribute('src')) return;
+  vid.loop = true;
+  vid.playsInline = true;
+  vid.setAttribute('playsinline', '');
+  vid.volume = 1.0;
+  vid.muted = !soundUnlocked;
+  if (vid.paused) {
+    const pr = vid.play();
+    if (pr && typeof pr.then === 'function') {
+      pr.then(() => {
+        if (!vid.muted) unmuteBtn.classList.add('hidden');
+        else unmuteBtn.classList.remove('hidden');
+      }).catch(() => {
+        vid.muted = true;
+        vid.play().catch(() => {});
+        unmuteBtn.classList.remove('hidden');
+      });
+    }
+  } else {
+    if (!vid.muted) unmuteBtn.classList.add('hidden');
+    else unmuteBtn.classList.remove('hidden');
+  }
+}
+
+function forceUnmuteVideo(e) {
+  if (e) e.stopPropagation();
+  const vid = document.getElementById('promo-video-el');
+  const unmuteBtn = document.getElementById('vid-unmute-btn');
+  if (!vid || !vid.getAttribute('src')) return;
+  soundUnlocked = true;
+  vid.muted = false;
+  vid.volume = 1.0;
+  unmuteBtn.classList.add('hidden');
+  if (vid.paused) {
+    vid.play().catch(() => {});
+  }
+}
+
+document.addEventListener('pointerdown', () => {
+  const vid = document.getElementById('promo-video-el');
+  if (vid && vid.getAttribute('src') && (vid.muted || vid.paused)) {
+    forceUnmuteVideo(null);
+  }
+}, { passive: true });
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && activeVideoVer !== '0') {
+    playVideoSmooth();
+  }
+});
+
+function applyVideoAd(ver, mode, w, h) {
+  const sec = document.getElementById('promo-video-section');
+  const card = document.getElementById('promo-video-card');
+  const frame = document.getElementById('promo-video-frame');
+  const vid = document.getElementById('promo-video-el');
+  const vStr = String(ver || '0');
+
+  if (vStr === '0') {
+    if (activeVideoVer !== '0') {
+      activeVideoVer = '0';
+      document.body.classList.remove('has-video-ad');
+      sec.classList.add('hidden');
+      vid.pause();
+      vid.removeAttribute('src');
+      vid.load();
+    }
+    return;
+  }
+
+  document.body.classList.add('has-video-ad');
+  sec.classList.remove('hidden');
+
+  if (mode === 'vertical') {
+    card.style.width = '72%';
+    card.style.maxWidth = '270px';
+    frame.style.aspectRatio = '9 / 16';
+    frame.style.height = 'auto';
+  } else if (mode === 'custom') {
+    card.style.width = w || '100%';
+    card.style.maxWidth = '100%';
+    frame.style.aspectRatio = 'auto';
+    frame.style.height = h || '210px';
+  } else {
+    card.style.width = '100%';
+    card.style.maxWidth = '100%';
+    frame.style.aspectRatio = '16 / 9';
+    frame.style.height = 'auto';
+  }
+
+  if (activeVideoVer !== vStr) {
+    activeVideoVer = vStr;
+    if (videoLoadTimer) clearTimeout(videoLoadTimer);
+    vid.onloadeddata = () => playVideoSmooth();
+    vid.oncanplay = () => playVideoSmooth();
+    vid.onended = () => { vid.currentTime = 0; vid.play().catch(() => {}); };
+    vid.onerror = () => {
+      activeVideoVer = '0';
+      setTimeout(() => { if (!document.hidden) sync(); }, 3000);
+    };
+    videoLoadTimer = setTimeout(() => {
+      vid.src = '/api/promo_video?v=' + encodeURIComponent(vStr);
+      vid.load();
+      playVideoSmooth();
+    }, 280);
+  }
+}
+
+function applyPromo(txt, imgVer) {
+  const mqWrap = document.getElementById('promo-marquee-wrap');
+  const mqTxt = document.getElementById('promo-marquee-txt');
+  const cleanTxt = (txt || '').trim();
+  if (activePromoTxt !== cleanTxt) {
+    activePromoTxt = cleanTxt;
+    if (cleanTxt) {
+      mqTxt.textContent = cleanTxt;
+      const sec = Math.max(12, Math.min(36, Math.round(cleanTxt.length * 0.22)));
+      mqTxt.style.animationDuration = sec + 's';
+      mqWrap.classList.remove('hidden');
+    } else {
+      mqWrap.classList.add('hidden');
+    }
+  }
+
+  const pImg = document.getElementById('promo-poster-img');
+  const pHold = document.getElementById('promo-poster-placeholder');
+  const ver = String(imgVer || '0');
+  if (activeImgVer !== ver) {
+    activeImgVer = ver;
+    if (imgRetryTimer) { clearTimeout(imgRetryTimer); imgRetryTimer = null; }
+    if (ver !== '0') {
+      pImg.decoding = 'async';
+      pImg.loading = 'eager';
+      pImg.onload = () => { pImg.classList.remove('hidden'); pHold.classList.add('hidden'); };
+      pImg.onerror = () => {
+        pImg.classList.add('hidden');
+        pHold.classList.remove('hidden');
+        imgRetryTimer = setTimeout(() => {
+          activeImgVer = '0';
+          if (!document.hidden) sync();
+        }, 1800);
+      };
+      pImg.src = '/api/promo_img?v=' + encodeURIComponent(ver);
+    } else {
+      pImg.removeAttribute('src');
+      pImg.classList.add('hidden');
+      pHold.classList.remove('hidden');
+    }
+  }
+}
+
+function swTab(t) {
+  document.getElementById('t-in').classList.toggle('act', t==='in');
+  document.getElementById('t-up').classList.toggle('act', t==='up');
+  document.getElementById('f-in').classList.toggle('hidden', t!=='in');
+  document.getElementById('f-up').classList.toggle('hidden', t!=='up');
+}
+
+function showView(v) {
+  document.getElementById('v-auth').classList.toggle('hidden', v !== 'auth');
+  document.getElementById('v-trial').classList.toggle('hidden', v !== 'trial');
+  document.getElementById('v-dash').classList.toggle('hidden', v !== 'dash');
+}
+
+async function sync() {
+  if (syncInFlight) return;
+  syncInFlight = true;
+  const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const tm = ac ? setTimeout(() => ac.abort(), 4000) : null;
+  try {
+    const savedUn = localStorage.getItem('wc_u') || '';
+    const r = await fetch(`/api/state?username=${encodeURIComponent(savedUn)}&mac=${encodeURIComponent(ctx.mac)}&tok=${encodeURIComponent(ctx.tok)}`, ac ? { signal: ac.signal, cache: 'no-store' } : { cache: 'no-store' }).then(x=>x.json());
+    if (r.theme) applyTheme(r.theme);
+    if (r.qris_ver) activeQrisVer = String(r.qris_ver);
+    applyPromo(r.promo_text, r.promo_img_ver);
+    applyVideoAd(r.promo_video_ver, r.promo_video_mode, r.promo_video_w, r.promo_video_h);
+    if (r.ctx) ctx = Object.assign(ctx, r.ctx);
+    pkgs = r.packages || [];
+    if (r.user) {
+      if (usr && r.user.balance > usr.balance) {
+        document.getElementById('t-wait').classList.add('hidden');
+      }
+      usr = r.user;
+      localRem = usr.remaining_seconds || 0;
+      localStorage.setItem('wc_u', usr.username);
+      render();
+      if (pendingOkBanner) {
+        pendingOkBanner = false;
+        if (ctx.nds_state === 'Authenticated') {
+          setConnectStage('connected', (usr.speed_mbps || 0) + ' Mbps (1:1 Simetris)');
+        } else {
+          setConnectStage('failed');
+        }
+      }
+    } else {
+      if (savedUn) {
+        localStorage.removeItem('wc_u');
+      }
+      usr = null;
+      localRem = 0;
+      if (r.trial && r.trial.active && r.trial.remaining_seconds > 0) {
+        trialRem = r.trial.remaining_seconds;
+        renderTrial();
+        if (pendingOkBanner) {
+          pendingOkBanner = false;
+          if (ctx.nds_state === 'Authenticated') {
+            setConnectStage('connected', 'Full Speed 10 Menit');
+          } else {
+            setConnectStage('failed');
+          }
+        }
+      } else {
+        trialRem = 0;
+        pendingOkBanner = false;
+        document.getElementById('av').textContent = 'WC';
+        document.getElementById('fn').textContent = 'Pelanggan WIFI CLOUD';
+        showView('auth');
+      }
+    }
+  } catch(e) {
+  } finally {
+    if (tm) clearTimeout(tm);
+    syncInFlight = false;
+  }
+}
+
+function renderTrial() {
+  showView('trial');
+  document.getElementById('fn').textContent = 'Pengguna Uji Coba';
+  document.getElementById('tr-rem').textContent = dur(trialRem);
+  if (ctx.nds_state === 'Authenticated') {
+    document.getElementById('tr-st').textContent = 'Connected (Full Speed)';
+    document.getElementById('btn-tr').className = 'pill p-on';
+    document.getElementById('btn-tr').textContent = 'Terhubung';
+  } else {
+    document.getElementById('tr-st').textContent = 'Siap Terhubung';
+    document.getElementById('btn-tr').className = 'pill p-off';
+    document.getElementById('btn-tr').textContent = 'Sambungkan';
+  }
+}
+
+async function authTrialNds(btn) {
+  return withBtn(btn, 'Menyambungkan...', async () => {
+    setConnectStage('requesting');
+    const r = await fetch(`/api/state?mac=${encodeURIComponent(ctx.mac)}&tok=${encodeURIComponent(ctx.tok)}`).then(x=>x.json()).catch(()=>({}));
+    if (r.ctx) ctx = Object.assign(ctx, r.ctx);
+    if (ctx.nds_state === 'Authenticated') {
+      renderTrial();
+      await new Promise(res => setTimeout(res, 650));
+      setConnectStage('connected', 'Full Speed 10 Menit');
+      return;
+    }
+    if (!ctx.tok) {
+      closeConnectModal();
+      return showNotice('Token jaringan belum siap, coba sambungkan ulang Wi-Fi Anda.');
+    }
+    document.getElementById('n-tok').value = ctx.tok;
+    document.getElementById('n-usr').value = 'trial_' + (ctx.mac || 'guest').replace(/:/g, '');
+    await new Promise(res => setTimeout(res, 650));
+    document.getElementById('nds-f').submit();
+    await waitForNdsAuth();
+  });
+}
+
+function goRegisterFromTrial() {
+  showView('auth');
+  swTab('up');
+}
+
+async function doTrial(btn) {
+  return withBtn(btn, 'Memproses...', async () => {
+    const r = await post('/api/trial', { mac: ctx.mac });
+    if (r.ok) {
+      trialRem = r.remaining_seconds || 600;
+      renderTrial();
+      await authTrialNds(null);
+    } else {
+      showNotice(r.error || 'Uji coba tidak tersedia.');
+    }
+  });
+}
+
+function render() {
+  showView('dash');
+  document.getElementById('av').textContent = (usr.fullname||'WC').slice(0,2).toUpperCase();
+  document.getElementById('fn').textContent = usr.fullname;
+  document.getElementById('st-s').textContent = rp(usr.balance);
+  if (localRem > 0) {
+    document.getElementById('st-v').textContent = dur(localRem);
+    document.getElementById('st-sp').textContent = usr.speed_mbps + ' Mbps (1:1)';
+    if (ctx.nds_state === 'Authenticated') {
+      document.getElementById('st-c').textContent = 'Connected (Online)';
+      document.getElementById('btn-c').className = 'pill p-on';
+      document.getElementById('btn-c').textContent = 'Terhubung';
+    } else {
+      document.getElementById('st-c').textContent = 'Disconnected (Tekan Sambungkan)';
+      document.getElementById('btn-c').className = 'pill p-off';
+      document.getElementById('btn-c').textContent = 'Sambungkan';
+    }
+  } else {
+    document.getElementById('st-v').textContent = 'Belum Ada Paket Aktif';
+    document.getElementById('st-sp').textContent = '0 Mbps';
+    document.getElementById('st-c').textContent = 'Disconnected';
+    document.getElementById('btn-c').className = 'pill p-off';
+    document.getElementById('btn-c').textContent = 'Beli Paket';
+  }
+}
+
+setInterval(() => {
+  if (usr && localRem > 0) {
+    localRem--;
+    document.getElementById('st-v').textContent = dur(localRem);
+    if (localRem <= 0) { localRem = 0; ctx.nds_state = 'Preauthenticated'; render(); sync(); }
+  } else if (trialRem > 0) {
+    trialRem--;
+    document.getElementById('tr-rem').textContent = dur(trialRem);
+    if (trialRem <= 0) { trialRem = 0; ctx.nds_state = 'Preauthenticated'; showView('auth'); sync(); }
+  }
+}, 1000);
+
+setInterval(() => {
+  if (!document.hidden) sync();
+}, 3000);
+
+async function authNds(btn) {
+  if (!usr || localRem <= 0) return openBuy();
+  return withBtn(btn, 'Menyambungkan...', async () => {
+    setConnectStage('requesting');
+    const r = await fetch(`/api/state?username=${encodeURIComponent(usr.username)}&mac=${encodeURIComponent(ctx.mac)}&tok=${encodeURIComponent(ctx.tok)}`).then(x=>x.json()).catch(()=>({}));
+    if (r.ctx) ctx = Object.assign(ctx, r.ctx);
+    if (ctx.nds_state === 'Authenticated') {
+      render();
+      await new Promise(res => setTimeout(res, 650));
+      setConnectStage('connected', (usr.speed_mbps || 0) + ' Mbps (1:1 Simetris)');
+      return;
+    }
+    if (!ctx.tok) {
+      closeConnectModal();
+      return showNotice('Token jaringan belum siap, silakan matikan lalu nyalakan Wi-Fi di HP Anda.');
+    }
+    document.getElementById('n-tok').value = ctx.tok;
+    document.getElementById('n-usr').value = usr.username;
+    await new Promise(res => setTimeout(res, 650));
+    document.getElementById('nds-f').submit();
+    await waitForNdsAuth();
+  });
+}
+
+async function doLogin(btn) {
+  return withBtn(btn, 'Memeriksa...', async () => {
+    const inputUser = document.getElementById('l-u').value;
+    const r = await post('/api/login', {username: inputUser, password: document.getElementById('l-p').value, mac: ctx.mac});
+    if (r.ok) {
+      localStorage.setItem('wc_u', r.user.username);
+      usr = r.user;
+      localRem = usr.remaining_seconds || 0;
+      render();
+    } else {
+      showNotice(r.error, { username: inputUser });
+    }
+  });
+}
+
+async function doReg(btn) {
+  return withBtn(btn, 'Mendaftar...', async () => {
+    const fullname = document.getElementById('r-n').value, phone = document.getElementById('r-ph').value,
+          username = document.getElementById('r-u').value, password = document.getElementById('r-p').value;
+    const r = await post('/api/register', {fullname, phone, username, password, mac: ctx.mac});
+    if (r.ok) {
+      localStorage.setItem('wc_u', r.user.username);
+      usr = r.user;
+      localRem = 0;
+      document.getElementById('reg-box').innerHTML = `<b>Nama:</b> ${esc(fullname)}<br><b>WA:</b> ${esc(phone)}<br><b>Username:</b> ${esc(username)}<br><b>Password:</b> ${esc(password)}`;
+      render();
+      openM('m-reg');
+    } else {
+      showNotice(r.error);
+    }
+  });
+}
+
+async function doLogout(btn) {
+  if (!confirm('Keluar dari akun ini? Koneksi Wi-Fi di HP ini akan diputus dan akun bisa digunakan login di HP lain.')) return;
+  return withBtn(btn, 'Memutus Koneksi...', async () => {
+    const un = usr ? usr.username : (localStorage.getItem('wc_u') || '');
+    await post('/api/logout', { username: un, mac: ctx.mac }).catch(() => {});
+    localStorage.removeItem('wc_u');
+    usr = null;
+    localRem = 0;
+    ctx.nds_state = 'Preauthenticated';
+    document.getElementById('av').textContent = 'WC';
+    document.getElementById('fn').textContent = 'Pelanggan WIFI CLOUD';
+    showView('auth');
+  });
+}
+
+function openBuy() {
+  document.getElementById('pkg-box').innerHTML = pkgs.map(x => `
+    <div class="pkg"><div><b>${esc(x.name)} &mdash; ${rp(x.price)}</b><div class="lbl">${Number(x.speed_mbps)} Mbps (1:1) &bull; ${Number(x.duration_hours)} Jam</div></div>
+    <button class="btn" style="width:auto;padding:8px 14px;" onclick="buyPkg(${Number(x.id)}, this)">BELI</button></div>`).join('');
+  openM('m-buy');
+}
+
+async function buyPkg(id, btn) {
+  if (!confirm('Aktifkan paket ini menggunakan saldo?')) return;
+  return withBtn(btn, 'Memproses...', async () => {
+    const r = await post('/api/buy', {username: usr.username, package_id: id, mac: ctx.mac});
+    if (r.ok) {
+      closeM('m-buy');
+      usr = r.user;
+      localRem = usr.remaining_seconds || 0;
+      render();
+      await authNds(null);
+    } else {
+      showNotice(r.error, { username: usr.username });
+    }
+  });
+}
+
+function openTopup() {
+  const qi = document.getElementById('q-img');
+  const qv = (activeQrisVer && activeQrisVer !== '0') ? activeQrisVer : String(Date.now());
+  qi.onerror = () => { qi.onerror = null; qi.src = '/api/qris?t=' + Date.now(); };
+  qi.src = '/api/qris?v=' + encodeURIComponent(qv);
+  openM('m-top');
+}
+function setAmt(v, el) { document.getElementById('t-amt').value = v; document.querySelectorAll('.chip').forEach(c=>c.classList.remove('sel')); el.classList.add('sel'); }
+
+async function doTopup(btn) {
+  return withBtn(btn, 'Mengirim...', async () => {
+    const r = await post('/api/topup', {username: usr.username, amount: parseInt(document.getElementById('t-amt').value||0), note: document.getElementById('t-note').value});
+    if (r.ok) {
+      document.getElementById('t-wait').classList.remove('hidden');
+      showNotice('Permintaan Top Up berhasil dikirim ke Admin. Silakan tunggu konfirmasi saldo masuk.', { ok: true, title: 'Top Up Terkirim' });
+    } else {
+      showNotice(r.error);
+    }
+  });
+}
+
+async function doForgot(btn) {
+  const q = document.getElementById('fg-q').value;
+  if (!q) return showNotice('Masukkan Nomor WhatsApp atau Nama yang terdaftar terlebih dahulu.');
+  return withBtn(btn, 'Mengirim...', async () => {
+    await post('/api/forgot', {query: q});
+    document.getElementById('fg-wa').href = 'https://wa.me/6289674840802?text=' + encodeURIComponent('Halo Admin WIFI CLOUD, saya lupa akun: ' + q);
+    document.getElementById('fg-res').classList.remove('hidden');
+  });
+}
+
+function openInfo() {
+  document.getElementById('info-box').innerHTML = `<b>User:</b> ${esc(usr.username)}<br><b>IP:</b> ${esc(ctx.ip)}<br><b>MAC:</b> ${esc(ctx.mac)}<br><b>Status:</b> ${esc(ctx.nds_state)}<br><b>Speed Limit:</b> ${Number(usr.speed_mbps)} Mbps (1:1)<br><b>Sisa Waktu:</b> ${esc(dur(localRem))}`;
+  openM('m-info');
+}
+
+async function openHist() {
+  const r = await fetch('/api/history?username=' + encodeURIComponent(usr.username)).then(x=>x.json());
+  document.getElementById('hist-box').innerHTML = (r.items||[]).map(i => `<div class="h-it"><div><b>${esc(i.title)}</b><div class="lbl">${esc(i.created_at)}</div></div><div><b>${rp(i.amount)}</b><div class="lbl">${esc(i.status)}</div></div></div>`).join('') || 'Belum ada transaksi.';
+  openM('m-hist');
+}
+
+if (pendingOkBanner) {
+  setConnectStage('requesting');
+}
+sync();
+</script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+#!/bin/sh
+[ "$ACTION" = "reload" ] || exit 0
+if /etc/init.d/nodogsplash enabled 2>/dev/null; then
+    sleep 1
+    /etc/init.d/nodogsplash restart >/dev/null 2>&1 &
+fi

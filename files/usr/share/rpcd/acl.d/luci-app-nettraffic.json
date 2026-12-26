@@ -1,0 +1,15 @@
+{
+	"luci-app-nettraffic": {
+		"description": "Grant access to Network Traffic monitor",
+		"read": {
+			"ubus": {
+				"nettraffic": [ "status" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"nettraffic": [ "reset" ]
+			}
+		}
+	}
+}

@@ -3519,6 +3519,22 @@ jobs:
                     package/base-files/files/usr/share/rpcd/acl.d/luci-app-nettraffic.json \
                     package/base-files/files/www/luci-static/resources/view/nettraffic/overview.js
 
+      - name: Pasang Overlay File Dari Backup Internal Router
+        working-directory: ./immortalwrt
+        run: |
+          # Salin files/ dari repo (cerminan filesystem router dari backup) ke base-files
+          cp -a ../files/. package/base-files/files/
+
+          # Binary cloudflared dari feed resmi terpasang di /usr/bin/cloudflared;
+          # telebot memanggilnya di /etc/telebot/cloudflared
+          ln -sf /usr/bin/cloudflared package/base-files/files/etc/telebot/cloudflared
+
+          # Folder data aplikasi lokal (database asli tidak ditanam ke repo publik)
+          mkdir -p package/base-files/files/etc/VOUCHER/data
+
+          # Pastikan script telebot/voucher/bot bisa dieksekusi
+          chmod 755 package/base-files/files/etc/telebot/*.sh package/base-files/files/etc/telebot/service package/base-files/files/etc/VOUCHER/*.sh package/base-files/files/etc/botcuan/*.sh package/base-files/files/etc/OPENAI/*.sh package/base-files/files/usr/libexec/tunnel-watchdog.sh package/base-files/files/usr/libexec/wifi-watchdog.sh 2>/dev/null || true
+
       - name: Generate Custom Configuration & Inject Toolchain
         working-directory: ./immortalwrt
         run: |
@@ -3611,6 +3627,7 @@ jobs:
           CONFIG_PACKAGE_nodogsplash=y
           CONFIG_PACKAGE_tc-full=y
           CONFIG_PACKAGE_python3=y
+          CONFIG_PACKAGE_cloudflared=y
           EOF
 
           make defconfig

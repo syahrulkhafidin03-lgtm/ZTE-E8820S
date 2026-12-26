@@ -1,0 +1,20 @@
+#!/bin/sh /etc/rc.common
+START=99
+USE_PROCD=1
+
+start_service() {
+    procd_open_instance
+    procd_set_param env HOME=/root USER=root TMPDIR=/tmp SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+    procd_set_param command /etc/telebot/bot.sh
+    procd_set_param respawn 3600 5 5
+    procd_close_instance
+}
+
+stop_service() {
+    # Jangan kill -9 proses instance sendiri: procd menangani TERM lalu KILL sesuai term_timeout.
+    # cloudflared adalah anak bot.sh (tunnel), matikan eksplisit agar tidak orphan.
+    killall -9 cloudflared 2>/dev/null
+    nft delete table inet telebot_ctrl 2>/dev/null
+    rm -f /tmp/telebot/tunnel_state /tmp/telebot/cf.log /tmp/telebot/await_limit /tmp/telebot/wifi_busy /tmp/telebot/*.tmp
+    rm -rf /tmp/telebot/bot.lock
+}

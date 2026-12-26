@@ -1,0 +1,4 @@
+0 3 * * * /usr/bin/freeram.sh
+*/5 * * * * /etc/telebot/watchdog.sh >/dev/null 2>&1
+*/2 * * * * /usr/libexec/wifi-watchdog.sh
+*/2 * * * * /usr/libexec/tunnel-watchdog.sh
