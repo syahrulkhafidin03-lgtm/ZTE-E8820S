@@ -1248,8 +1248,6 @@ return view.extend({
 			svc('SmartDNS', h && h.smartdns, (h && h.smartdns && h.smartdns.pid) ? ('pid ' + h.smartdns.pid) : ''),
 			svc('DNS (dnsmasq)', h && h.dnsmasq, (h && h.dnsmasq && h.dnsmasq.pid) ? ('pid ' + h.dnsmasq.pid) : ''),
 			svc('Probe DNS', h ? { running: h.dns_ok === true } : null, (h && h.dns_ok) ? 'responsif' : 'gagal'),
-			svc('BotCuan', h && h.botcuan),
-			svc('OpenAI Bot', h && h.openai_bot),
 			svc('Voucher Bot', h && h.voucher_bot),
 			svc('Voucher Web', h && h.voucher_web),
 			svc('MWAN3 WAN1', h && h.mwan3_wan1, (h && h.mwan3_wan1 && h.mwan3_wan1.running) ? 'online' : 'offline')

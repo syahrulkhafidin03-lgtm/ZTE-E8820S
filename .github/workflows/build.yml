@@ -3533,7 +3533,7 @@ jobs:
           mkdir -p package/base-files/files/etc/VOUCHER/data
 
           # Pastikan script telebot/voucher/bot bisa dieksekusi
-          chmod 755 package/base-files/files/etc/telebot/*.sh package/base-files/files/etc/telebot/service package/base-files/files/etc/VOUCHER/*.sh package/base-files/files/etc/botcuan/*.sh package/base-files/files/etc/OPENAI/*.sh package/base-files/files/usr/libexec/tunnel-watchdog.sh package/base-files/files/usr/libexec/wifi-watchdog.sh 2>/dev/null || true
+          chmod 755 package/base-files/files/etc/telebot/*.sh package/base-files/files/etc/telebot/service package/base-files/files/etc/VOUCHER/*.sh package/base-files/files/usr/libexec/tunnel-watchdog.sh package/base-files/files/usr/libexec/wifi-watchdog.sh 2>/dev/null || true
 
       - name: Generate Custom Configuration & Inject Toolchain
         working-directory: ./immortalwrt

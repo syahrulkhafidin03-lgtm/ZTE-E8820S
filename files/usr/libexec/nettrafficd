@@ -936,8 +936,6 @@ collect_health() {
 	_dmpid=0
 	_p="$(pidof dnsmasq 2>/dev/null | cut -d' ' -f1)"
 	if [ -n "$_p" ]; then _dm=1; _dmpid="$_p"; fi
-	_bc=0; pgrep -f 'botcuan\.py' >/dev/null 2>&1 && _bc=1
-	_oa=0; pgrep -f 'OPENAI/bot\.py' >/dev/null 2>&1 && _oa=1
 	_vb=0; pgrep -f 'VOUCHER/bot\.py' >/dev/null 2>&1 && _vb=1
 	_vw=0; pgrep -f 'VOUCHER/server\.py' >/dev/null 2>&1 && _vw=1
 	_mw=0
@@ -952,8 +950,6 @@ collect_health() {
 		printf '"dns_ok":%s,' "$_dnsb"
 		printf '"smartdns":{"running":%s,"pid":%s},' "$(_b2s "$_sd")" "$_sdpid"
 		printf '"dnsmasq":{"running":%s,"pid":%s},' "$(_b2s "$_dm")" "$_dmpid"
-		printf '"botcuan":{"running":%s},' "$(_b2s "$_bc")"
-		printf '"openai_bot":{"running":%s},' "$(_b2s "$_oa")"
 		printf '"voucher_bot":{"running":%s},' "$(_b2s "$_vb")"
 		printf '"voucher_web":{"running":%s},' "$(_b2s "$_vw")"
 		printf '"mwan3_wan1":{"running":%s}}' "$(_b2s "$_mw")"
@@ -971,14 +967,6 @@ collect_health() {
 		if [ "$_dm" = 0 ]; then log_alert error dnsmasq "Dnsmasq tidak berjalan"; else log_alert info dnsmasq "Dnsmasq berjalan lagi"; fi
 	fi
 	PREV_DNSMASQ="$_dm"
-	if [ -n "$PREV_BOTCUAN" ] && [ "$PREV_BOTCUAN" != "$_bc" ]; then
-		if [ "$_bc" = 0 ]; then log_alert error botcuan "BotCuan tidak berjalan"; else log_alert info botcuan "BotCuan berjalan lagi"; fi
-	fi
-	PREV_BOTCUAN="$_bc"
-	if [ -n "$PREV_OPENAI" ] && [ "$PREV_OPENAI" != "$_oa" ]; then
-		if [ "$_oa" = 0 ]; then log_alert error openai_bot "OpenAI Bot tidak berjalan"; else log_alert info openai_bot "OpenAI Bot berjalan lagi"; fi
-	fi
-	PREV_OPENAI="$_oa"
 	if [ -n "$PREV_VOUCHER_BOT" ] && [ "$PREV_VOUCHER_BOT" != "$_vb" ]; then
 		if [ "$_vb" = 0 ]; then log_alert error voucher_bot "Voucher Bot tidak berjalan"; else log_alert info voucher_bot "Voucher Bot berjalan lagi"; fi
 	fi
@@ -1319,8 +1307,6 @@ DNS_OK=1
 DNS_FAILS=0
 PREV_SMARTDNS=""
 PREV_DNSMASQ=""
-PREV_BOTCUAN=""
-PREV_OPENAI=""
 PREV_VOUCHER_BOT=""
 PREV_VOUCHER_WEB=""
 PREV_MWAN3=""
