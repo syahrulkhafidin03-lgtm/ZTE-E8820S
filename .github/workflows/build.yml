@@ -3582,9 +3582,9 @@ jobs:
           CONFIG_PACKAGE_mwan3=y
           CONFIG_PACKAGE_luci-app-mwan3=y
 
-          # --- USB 3.0, USB Tethering, & Modem 3G/4G/5G (Ringan tanpa ModemManager/DBus) ---
-          # CONFIG_PACKAGE_modemmanager is not set
-          # CONFIG_PACKAGE_luci-proto-modemmanager is not set
+          # --- USB 3.0, USB Tethering, & Modem 3G/4G/5G + ModemManager (dari backup internal router) ---
+          CONFIG_PACKAGE_modemmanager=y
+          CONFIG_PACKAGE_luci-proto-modemmanager=y
           CONFIG_PACKAGE_kmod-usb3=y
           CONFIG_PACKAGE_usbutils=y
           CONFIG_PACKAGE_usb-modeswitch=y
@@ -3601,6 +3601,16 @@ jobs:
           CONFIG_PACKAGE_kmod-usb-serial=y
           CONFIG_PACKAGE_kmod-usb-serial-wwan=y
           CONFIG_PACKAGE_kmod-usb-serial-option=y
+
+          # --- Package dari backup internal router (full-backup-internal-router.tar.gz) ---
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_e2fsprogs=y
+          CONFIG_PACKAGE_fdisk=y
+          CONFIG_PACKAGE_iptables-mod-nat-extra=y
+          CONFIG_PACKAGE_jq=y
+          CONFIG_PACKAGE_nodogsplash=y
+          CONFIG_PACKAGE_tc-full=y
+          CONFIG_PACKAGE_python3=y
           EOF
 
           make defconfig

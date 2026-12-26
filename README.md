@@ -10,6 +10,7 @@ Custom firmware **ImmortalWrt** untuk router **ZTE E8820S** dengan layout partis
 - **WiFi anti-disconnect** — setting khusus MT7603E (2.4 GHz) dan MT7612E (5 GHz), lihat tabel di bawah.
 - **Traffic Monitor v2** — monitoring trafik, latency, dan status Multi-WAN dari LuCI.
 - **Auto maintenance** — pembersihan RAM/cache/log (`/usr/bin/freeram.sh`) setiap pukul 03:00, plus NTP server Indonesia.
+- **Package dari backup internal router** — python3 (untuk aplikasi/bot lokal), ModemManager, nodogsplash, tc-full, curl, jq, e2fsprogs/fdisk, dan iptables-mod-nat-extra sudah termasuk di build.
 
 ## ⚠️ Topologi port (penting, beda dari router biasa!)
 
